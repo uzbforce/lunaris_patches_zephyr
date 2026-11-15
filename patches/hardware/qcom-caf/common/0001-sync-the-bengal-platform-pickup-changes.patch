@@ -1,0 +1,36 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [hardware/qcom-caf/common] sync the bengal platform pickup changes
+
+diff --git a/nqnfcinfo/Android.bp b/nqnfcinfo/Android.bp
+index 6cc1c9d..332d25a 100644
+--- a/nqnfcinfo/Android.bp
++++ b/nqnfcinfo/Android.bp
+@@ -2,6 +2,12 @@ cc_binary {
+     name: "nqnfcinfo",
+     vendor: true,
+ 
++    // zephyr has no NQ NFC (it ships a THN31 with Xiaomi's TMS HAL) and its
++    // kernel tree has no include/uapi/linux/nfc/nfcinfo.h to compile against.
++    // The stock vendor/bin/nqnfcinfo is extracted as a blob, so building the
++    // source copy only collides with it on the vendor image.
++    enabled: false,
++
+     cflags: [
+         "-Wall",
+         "-Werror",
+diff --git a/os_pickup_qssi.bp b/os_pickup_qssi.bp
+index 3223ff5..cb2f33d 100644
+--- a/os_pickup_qssi.bp
++++ b/os_pickup_qssi.bp
+@@ -2,5 +2,11 @@ soong_namespace {
+     imports: [
+         "vendor/qcom/opensource/commonsys-intf/display",
+         "vendor/qcom/opensource/display",
++        // Part of the platform's kernel_headers plumbing: the display trees
++        // (gralloc, libdrmutils, sde-drm, ...) put qti_kernel_headers on their
++        // header_libs, and that module is defined in this namespace. Without
++        // the import soong reports "module libgrallocutils missing
++        // dependencies: qti_kernel_headers".
++        "hardware/google/pixel/kernel_headers",
+     ],
+ }

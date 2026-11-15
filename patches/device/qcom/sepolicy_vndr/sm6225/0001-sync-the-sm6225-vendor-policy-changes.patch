@@ -1,0 +1,52 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [device/qcom/sepolicy_vndr/sm6225] sync the sm6225 vendor policy changes
+
+diff --git a/SEPolicy.mk b/SEPolicy.mk
+index f3b57a4..eefc1d3 100644
+--- a/SEPolicy.mk
++++ b/SEPolicy.mk
+@@ -1,8 +1,8 @@
+ # Board specific SELinux policy variable definitions
+ SEPOLICY_PATH:= device/qcom/sepolicy_vndr/sm6225
+ QSSI_SEPOLICY_PATH:= device/qcom/sepolicy
+-BOARD_SYSTEM_EXT_PREBUILT_DIR := device/qcom/sepolicy/generic
+-BOARD_PRODUCT_PREBUILT_DIR := device/qcom/sepolicy/generic/product
++BOARD_SYSTEM_EXT_SEPOLICY_PREBUILT_DIRS := device/qcom/sepolicy/generic
++BOARD_PRODUCT_SEPOLICY_PREBUILT_DIRS := device/qcom/sepolicy/generic/product
+ SYS_ATTR_PROJECT_PATH := $(TOP)/device/qcom/sepolicy/generic/public/attribute
+ SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS:= \
+     $(SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS) \
+diff --git a/generic/vendor/common/genfs_contexts b/generic/vendor/common/genfs_contexts
+index 6d9a273..06d97f8 100644
+--- a/generic/vendor/common/genfs_contexts
++++ b/generic/vendor/common/genfs_contexts
+@@ -130,7 +130,11 @@ genfscon sysfs /kernel/boot_cdsp/boot                                   u:object
+ genfscon sysfs /devices/virtual/cvp/cvp/boot                            u:object_r:vendor_sysfs_boot_cvp:s0
+ genfscon sysfs /kernel/boot_slpi                                        u:object_r:vendor_sysfs_slpi:s0
+ genfscon sysfs /devices/soc/c1b7000.i2c/i2c-9/9-0008                    u:object_r:vendor_sysfs_easel:s0
+-genfscon sysfs /class/typec                                             u:object_r:vendor_sysfs_usb_c:s0
++# /class/typec is assigned to the platform's sysfs_typec type since board API
++# 202604 (system/sepolicy/compat/plat_sepolicy_genfs_202604.cil). A vendor
++# rule for the same path makes secilc abort with "Found conflicting genfscon
++# rules", so the type is left to the platform. The USB HAL keeps its access
++# through hal_usb, which the platform already grants on sysfs_typec.
+ genfscon sysfs /class/typec/usbc0                                       u:object_r:vendor_sysfs_usb_c:s0
+ genfscon sysfs /devices/soc/a800000.ssusb/a800000.dwc3/xhci-hcd.0.auto/usb1 u:object_r:vendor_sysfs_usb_device:s0
+ genfscon sysfs /devices/soc/a800000.ssusb/a800000.dwc3/xhci-hcd.0.auto/usb2 u:object_r:vendor_sysfs_usb_device:s0
+diff --git a/generic/vendor/common/seapp_contexts b/generic/vendor/common/seapp_contexts
+index 1a1d7ce..7a40412 100644
+--- a/generic/vendor/common/seapp_contexts
++++ b/generic/vendor/common/seapp_contexts
+@@ -30,8 +30,10 @@
+ # Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ # SPDX-License-Identifier: BSD-3-Clause-Clear
+ 
+-# A fallback in case tango_core is missing something critical that untrusted_app provides
+-user=_app seinfo=tango name=com.google.tango:app domain=untrusted_app type=app_data_file levelFrom=user
++# The Project Tango fallback that used to sit here assigned domain=untrusted_app,
++# a coredomain, from a vendor seapp_contexts. checkseapp in Android 16 rejects
++# that outright ("Forbidden attribute coredomain assigned to domain
++# 'untrusted_app' in vendor_seapp_contexts"), and Tango has been dead since 2018.
+ 
+ #Needed for time service apk
+ user=_app seinfo=platform name=com.qualcomm.timeservice domain=vendor_timeservice_app type=app_data_file levelFrom=all

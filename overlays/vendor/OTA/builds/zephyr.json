@@ -1,0 +1,14 @@
+{
+  "response": [
+    {
+      "maintainer": "uzbforce",
+      "oem": "Xiaomi",
+      "device": "zephyr",
+      "buildtype": "Community",
+      "gapps": "true",
+      "firmware": "OS3.0.311.0.WBUMIXM",
+      "forum": "",
+      "telegram": ""
+    }
+  ]
+}

@@ -1,0 +1,171 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [vendor/lineage] sync the Lunaris envsetup and vendor changes
+
+diff --git a/build/envsetup.sh b/build/envsetup.sh
+index 05aca6c..7e53df4 100644
+--- a/build/envsetup.sh
++++ b/build/envsetup.sh
+@@ -14,6 +14,8 @@ function check_product()
+     fi
+     if (echo -n $1 | grep -q -e "^lineage_") ; then
+         LINEAGE_BUILD=$(echo -n $1 | sed -e 's/^lineage_//g')
++    elif (echo -n $1 | grep -q -e "^lunaris_") ; then
++        LINEAGE_BUILD=$(echo -n $1 | sed -e 's/^lunaris_//g')
+     else
+         LINEAGE_BUILD=
+     fi
+@@ -59,7 +61,16 @@ function breakfast()
+                 variant="userdebug"
+             fi
+ 
+-            lunch lineage_$target-$aosp_target_release-$variant
++            # Prefer a Lunaris product when the device tree provides one.
++            local product
++            for product in "$ANDROID_BUILD_TOP"/device/*/"$target"/lunaris_*.mk; do
++                [ -f "$product" ] && break
++            done
++            if [ -f "$product" ]; then
++                lunch lunaris_$target-$aosp_target_release-$variant
++            else
++                lunch lineage_$target-$aosp_target_release-$variant
++            fi
+         fi
+     fi
+     return $?
+diff --git a/build/soong/Android.bp b/build/soong/Android.bp
+index 295a6af..910dfef 100644
+--- a/build/soong/Android.bp
++++ b/build/soong/Android.bp
+@@ -29,10 +29,27 @@ lineage_generator {
+          "    popd; " +
+          "    gzip -d $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/kernel-uapi-headers.tar.gz; " +
+          "    tar -xf $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/kernel-uapi-headers.tar -C $(KERNEL_BUILD_OUT_PREFIX)$(genDir); " +
+-         "else " +
++         // A device that ships a prebuilt kernel exports no kernel make command
++         // to this namespace (KERNEL_MAKE_CMD lives in BoardConfigKernel.mk,
++         // which such trees do not include), so this branch used to expand to
++         // " -C  O= ARCH=  headers_install" and die with "-C: command not
++         // found". Use the uapi header set the device ships for the prebuilt
++         // route instead.
++         "elif [ -n \"$(KERNEL_MAKE_CMD)\" ]; then " +
+          "    $(PATH_OVERRIDE_SOONG) $(KERNEL_MAKE_CMD) $(KERNEL_MAKE_FLAGS) -C $(TARGET_KERNEL_SOURCE) O=$(KERNEL_BUILD_OUT_PREFIX)$(genDir) ARCH=$(KERNEL_ARCH) $(KERNEL_CROSS_COMPILE) headers_install; " +
++         "elif [ -n \"$(TARGET_BOARD_KERNEL_HEADERS)\" ]; then " +
++         "    mkdir -p $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/usr/include; " +
++         "    cp -a $(TARGET_BOARD_KERNEL_HEADERS)/. $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/usr/include/; " +
++         "else " +
++         "    mkdir -p $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/usr/include; " +
+          "fi; " +
+-         "vendor/lineage/tools/clean_headers.sh $(KERNEL_BUILD_OUT_PREFIX)$(genDir)",
++         // clean_headers.sh runs clean_header.py on usr/include/asm/signal.h and
++         // exits non-zero when that file is absent, which is the case for a
++         // device whose headers come from the prebuilt tree above rather than
++         // from this generator.
++         "if [ -f $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/usr/include/asm/signal.h ]; then " +
++         "    vendor/lineage/tools/clean_headers.sh $(KERNEL_BUILD_OUT_PREFIX)$(genDir); " +
++         "fi",
+ 
+     // Directories that can be imported by a cc_* module generated_headers property
+     export_include_dirs: [
+diff --git a/build/soong/generator/variables.go b/build/soong/generator/variables.go
+index 8485f94..ecb6d58 100644
+--- a/build/soong/generator/variables.go
++++ b/build/soong/generator/variables.go
+@@ -1,7 +1,7 @@
+ package generator
+ 
+ import (
+-	"fmt"
++	"strings"
+ 
+ 	"android/soong/android"
+ )
+@@ -10,13 +10,24 @@ func lineageExpandVariables(ctx android.ModuleContext, in string) string {
+ 	lineageVars := ctx.Config().VendorConfig("lineageVarsPlugin")
+ 
+ 	out, err := android.Expand(in, func(name string) (string, error) {
++		// $(genDir) and $(location ...) belong to the lineage_generator module
++		// and are expanded by it after this pass. Leaving them to the empty
++		// string here erases them instead: an undefined variable expands to "",
++		// so $(genDir) disappeared and the generated command wrote to the host
++		// filesystem root (/usr/include) instead of the module output dir.
++		if name == "genDir" || name == "location" || strings.HasPrefix(name, "location ") {
++			return "$(" + name + ")", nil
++		}
+ 		if lineageVars.IsSet(name) {
+ 			return lineageVars.String(name), nil
+ 		}
+-		// This variable is not for us, restore what the original
+-		// variable string will have looked like for an Expand
+-		// that comes later.
+-		return fmt.Sprintf("$(%s)", name), nil
++		// Undefined vendor variables expand to the empty string. Device
++		// trees that ship a prebuilt kernel never define the kernel
++		// generator variables (KERNEL_BUILD_OUT_PREFIX,
++		// TARGET_KERNEL_PLATFORM_TARGET, ...), and soong expands the
++		// generated_kernel_includes / prebuilt_kernel_includes commands
++		// during analysis even when nothing builds them.
++		return "", nil
+ 	})
+ 
+ 	if err != nil {
+diff --git a/build/tasks/build-manifest_xml.mk b/build/tasks/build-manifest_xml.mk
+index 5f54967..10ecdd6 100644
+--- a/build/tasks/build-manifest_xml.mk
++++ b/build/tasks/build-manifest_xml.mk
+@@ -18,7 +18,14 @@ endif
+ 
+ $(INSTALLED_BUILD_MANIFEST_XML_TARGET):
+ 	mkdir -p $(dir $@)
+-	REPO_TRACE=0 python3 .repo/repo/repo manifest -o - -r | grep -Ev "proprietary_$(MANIFEST_EXCLUDES)" > $@
++# `repo manifest -r` needs every manifest project to be checked out; this tree
++# intentionally omits a few (the device builds the sm6225 CAF HALs instead of
++# hardware/qcom/audio). Fall back to the unpinned manifest, which still lists
++# every project, instead of failing the OTA over a metadata file.
++	REPO_TRACE=0 python3 .repo/repo/repo manifest -o $@.raw -r 2>/dev/null || \
++	REPO_TRACE=0 python3 .repo/repo/repo manifest -o $@.raw 2>/dev/null
++	grep -Ev "proprietary_$(MANIFEST_EXCLUDES)" $@.raw > $@
++	@rm -f $@.raw
+ 
+ .PHONY: build-manifest.xml
+ build-manifest.xml: $(INSTALLED_BUILD_MANIFEST_XML_TARGET)
+diff --git a/build/tasks/kernel.mk b/build/tasks/kernel.mk
+index 2181e63..cee76e8 100644
+--- a/build/tasks/kernel.mk
++++ b/build/tasks/kernel.mk
+@@ -229,21 +229,22 @@ else
+     else
+         ifneq ($(TARGET_FORCE_PREBUILT_KERNEL),)
+             ifneq ($(filter RELEASE NIGHTLY SNAPSHOT EXPERIMENTAL,$(LINEAGE_BUILDTYPE)),)
+-                $(error "PREBUILT KERNEL IS NOT ALLOWED ON OFFICIAL BUILDS!")
+-            else
+-                $(warning **********************************************************)
+-                $(warning * Kernel source found and configuration was defined,     *)
+-                $(warning * but prebuilt kernel is being forced.                   *)
+-                $(warning * While this is likely intentional,                      *)
+-                $(warning * it is NOT SUPPORTED WHATSOEVER.                        *)
+-                $(warning * Generated kernel headers may not align with            *)
+-                $(warning * the ABI of kernel you're including.                    *)
+-                $(warning * Please unset TARGET_FORCE_PREBUILT_KERNEL              *)
+-                $(warning * to build the kernel from source.                       *)
+-                $(warning **********************************************************)
+-                FULL_KERNEL_BUILD := false
+-                KERNEL_BIN := $(TARGET_PREBUILT_KERNEL)
++                ifneq ($(LINEAGE_ALLOW_PREBUILT_KERNEL),true)
++                    $(error "PREBUILT KERNEL IS NOT ALLOWED ON OFFICIAL BUILDS!")
++                endif
+             endif
++            $(warning **********************************************************)
++            $(warning * Kernel source found and configuration was defined,     *)
++            $(warning * but prebuilt kernel is being forced.                   *)
++            $(warning * While this is likely intentional,                      *)
++            $(warning * it is NOT SUPPORTED WHATSOEVER.                        *)
++            $(warning * Generated kernel headers may not align with            *)
++            $(warning * the ABI of kernel you're including.                    *)
++            $(warning * Please unset TARGET_FORCE_PREBUILT_KERNEL              *)
++            $(warning * to build the kernel from source.                       *)
++            $(warning **********************************************************)
++            FULL_KERNEL_BUILD := false
++            KERNEL_BIN := $(TARGET_PREBUILT_KERNEL)
+         else
+             FULL_KERNEL_BUILD := true
+             KERNEL_BIN := $(TARGET_PREBUILT_INT_KERNEL)

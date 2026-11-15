@@ -1,0 +1,541 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [device/xiaomi/zephyr] add the lunaris product and enforcing policy
+
+diff --git a/AndroidProducts.mk b/AndroidProducts.mk
+index a4924dc..8f97817 100644
+--- a/AndroidProducts.mk
++++ b/AndroidProducts.mk
+@@ -4,9 +4,13 @@
+ #
+ 
+ PRODUCT_MAKEFILES := \
+-    $(LOCAL_DIR)/lineage_zephyr.mk
++    $(LOCAL_DIR)/lineage_zephyr.mk \
++    $(LOCAL_DIR)/lunaris_zephyr.mk
+ 
+ COMMON_LUNCH_CHOICES := \
+     lineage_zephyr-user \
+     lineage_zephyr-userdebug \
+-    lineage_zephyr-eng
++    lineage_zephyr-eng \
++    lunaris_zephyr-user \
++    lunaris_zephyr-userdebug \
++    lunaris_zephyr-eng
+diff --git a/README.md b/README.md
+index 44eaa13..0c6f599 100644
+--- a/README.md
++++ b/README.md
+@@ -555,7 +555,12 @@ one for one.
+ | `NcmTetheringResCommon` | `/product` RRO | `com.android.networkstack.tethering` |
+ 
+ They are generated, not written by hand — every value is read out of the stock
+-APK, which is the only place the vendor's numbers exist:
++APK, which is the only place the vendor's numbers exist. Two files are written
++by hand on top of that output and are not reproduced by the script, so re-add
++them after a re-port: `SettingsResCommon`'s `arrays.xml` (the trimmed
++`preferred_network_mode_*` lists) and its `strings.xml` (the four
++`lunaris_*_message` strings, which carry this device's real model, SoC,
++battery and panel instead of Lunaris's joke placeholders).
+ 
+ ```bash
+ ./tools/port-overlays.py --dump work/root --aapt2 $(command -v aapt2) \
+diff --git a/lineage_zephyr.mk b/lineage_zephyr.mk
+index 9d07081..c4aae8b 100644
+--- a/lineage_zephyr.mk
++++ b/lineage_zephyr.mk
+@@ -34,7 +34,7 @@ $(call inherit-product, device/xiaomi/zephyr/device.mk)
+ # Google apps. MindTheGapps is the package the LineageOS wiki points Android 16
+ # users at; vendor/gapps is the same project's inline-build tree, so the OTA
+ # ships GMS/Play Store/SetupWizard instead of asking for a separate sideload.
+-$(call inherit-product, vendor/gapps/arm64/arm64-vendor.mk)
++$(call inherit-product-if-exists, vendor/gapps/arm64/arm64-vendor.mk)
+ 
+ # Signing keys, when present
+ -include vendor/lineage-priv/keys/keys.mk
+diff --git a/lunaris_zephyr.mk b/lunaris_zephyr.mk
+new file mode 100644
+index 0000000..5b08ffc
+--- /dev/null
++++ b/lunaris_zephyr.mk
+@@ -0,0 +1,73 @@
++#
++# SPDX-FileCopyrightText: The LineageOS Project
++# SPDX-License-Identifier: Apache-2.0
++#
++
++# Lunaris 3.13 product for the Redmi Note 17 4G (zephyr).
++#
++# The LineageOS product in lineage_zephyr.mk stays as it is, so this tree can
++# still be built against plain LineageOS. This product is the same hardware
++# configuration on Lunaris' common tree, with Lunaris' inline GMS package
++# (vendor/pixel) instead of the separate MindTheGapps hand-off.
++#
++$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
++$(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
++
++# Lunaris ships GMS through vendor/pixel, not vendor/gapps.
++WITH_GMS := true
++
++# Keep adbd authentication off on development builds, as in the Lineage
++# product: if the ROM hangs before SystemUI comes up, there is no way to
++# authorize a host. Release (user) builds keep the stock authentication.
++ifneq ($(TARGET_BUILD_VARIANT),user)
++WITH_ADB_INSECURE := true
++endif
++
++# The Adreno 610 cannot afford the default KawaseDualFilterV2 blur pass at
++# 120 Hz: the launcher blurs the full 1080x2396 screen, which drags the whole
++# composition into client (GPU) mode. Lunaris' low-end 4-tap filter
++# (KawaseDarkmoon) keeps blur enabled at a fraction of the per-frame cost.
++#
++# Must be set before the common config is inherited: lunaris.mk reads it with
++# `?=` and `ifeq` at inherit time and would otherwise stick with the default
++# (false, i.e. KawaseDualFilterV2).
++TARGET_LOW_END_BLUR := true
++
++# Inherit from the Lunaris common configuration
++$(call inherit-product, vendor/lineage/config/common_full_phone.mk)
++
++# Inherit the hardware configuration for the actual device
++$(call inherit-product, device/xiaomi/zephyr/device.mk)
++
++# ---------------------------------------------------------------------------
++# Identity
++# ---------------------------------------------------------------------------
++PRODUCT_NAME         := lunaris_zephyr
++PRODUCT_DEVICE       := zephyr
++PRODUCT_MANUFACTURER := Xiaomi
++PRODUCT_BRAND        := Redmi
++PRODUCT_MODEL        := Redmi Note 17 4G
++
++PRODUCT_SYSTEM_NAME   := zephyr_global
++PRODUCT_SYSTEM_DEVICE := zephyr
++
++# Shown in Settings > About phone
++PRODUCT_PRODUCT_PROPERTIES += \
++    ro.lunaris.maintainer=uzbforce
++
++# Stock images are EROFS
++WITH_EROFS := true
++
++PRODUCT_BUILD_PROP_OVERRIDES += \
++    BuildDesc="zephyr_global-user 16 BP2A.250605.031.A3 OS3.0.310.0.WBUMIXM release-keys" \
++    BuildFingerprint=Redmi/zephyr_global/zephyr:16/BP2A.250605.031.A3/OS3.0.310.0.WBUMIXM:user/release-keys
++
++PRODUCT_GMS_CLIENTID_BASE := android-xiaomi
++
++# ---------------------------------------------------------------------------
++# Display: 1080x2280 AMOLED, 120 Hz (verified from the stock DTBs)
++# ---------------------------------------------------------------------------
++TARGET_SUPPORTED_REFRESH_RATES := 60,90,120
++
++$(call soong_config_set,surfaceflinger,frame_rate_category_high,120)
++$(call soong_config_set,surfaceflinger,frame_rate_category_min,60)
+diff --git a/overlay/FrameworksResCommon/res/values/config.xml b/overlay/FrameworksResCommon/res/values/config.xml
+index 42d7287..be58d3f 100644
+--- a/overlay/FrameworksResCommon/res/values/config.xml
++++ b/overlay/FrameworksResCommon/res/values/config.xml
+@@ -281,6 +281,17 @@
+     <string name="config_mms_user_agent" translatable="false">Android-Mms/2.0</string>
+     <string name="config_mms_user_agent_profile_url" translatable="false">http://www.google.com/oha/rdf/ua-profile-kila.xml</string>
+     <string name="config_persistentDataPackageName" translatable="false">com.google.android.gms</string>
++    <!-- GoogleConfigOverlay_GMS points this at com.google.android.gms with the
++         com.google.android.gms.magictether.BIND action, but this GMS bundle
++         returns "Service without Chimera impl" from registerCallback. SystemUI
++         binds the service at boot and crashes before the callback can be
++         rejected, on every boot. zephyr has no Magic Tether support, so leave
++         the shared connectivity service unconfigured; framework code handles
++         the resulting null manager. This overlay (priority 100) overrides the
++         GoogleConfigOverlay_GMS value (priority 3). -->
++    <string name="config_sharedConnectivityServicePackage" translatable="false"></string>
++    <string name="config_sharedConnectivityServiceIntentAction" translatable="false"></string>
++
+     <string name="config_qualified_networks_service_package" translatable="false">vendor.qti.iwlan</string>
+     <string name="config_wlan_data_service_package" translatable="false">vendor.qti.iwlan</string>
+     <string name="config_wlan_network_service_package" translatable="false">vendor.qti.iwlan</string>
+diff --git a/overlay/SettingsResCommon/res/values/strings.xml b/overlay/SettingsResCommon/res/values/strings.xml
+new file mode 100644
+index 0000000..22d6d77
+--- /dev/null
++++ b/overlay/SettingsResCommon/res/values/strings.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: The LineageOS Project
++     SPDX-License-Identifier: Apache-2.0
++-->
++
++<!--
++     Lunaris AOSP ships joke placeholders for the "Model and Hardware" card
++     shown in Settings > About phone > Android phone. Override them with the
++     real zephyr specifications here instead of patching Settings itself.
++
++     * Device: Redmi Note 17 4G (ro.product.model)
++     * Processor: SM6225-AF, marketed as Snapdragon 6s Gen 2
++       (ro.soc.model=SM6225, ro.board.platform=bengal)
++     * Battery: 7700 mAh, 45W fast charging
++       (POWER_SUPPLY_MODEL_NAME=BM7A_7700mah_45w)
++     * Screen: AMOLED, 1080x2396 @ 120 Hz (the panel's active mode)
++-->
++<resources>
++    <string name="lunaris_device_message">Redmi Note 17 4G</string>
++    <string name="lunaris_processor_code_message">SM6225-AF | Snapdragon 6s Gen 2</string>
++    <string name="lunaris_battery_type_message">7700 mAh · 45W fast charging</string>
++    <string name="lunaris_screen_message">AMOLED 1080x2396 120 Hz</string>
++</resources>
+diff --git a/sepolicy/public/file.te b/sepolicy/public/file.te
+index 0b15423..b76d397 100644
+--- a/sepolicy/public/file.te
++++ b/sepolicy/public/file.te
+@@ -7,6 +7,6 @@
+ # is written by the graphics composer on every brightness update. The type is
+ # public because both system_ext (init's chown) and vendor (the genfs label and
+ # composer rule) need to reference it. Keep the rest of the display feature
+-# subtree on its generic labels so the FOD path and the permissive display
+-# feature daemons are unaffected.
++# subtree on its generic labels so the FOD path and the display feature
++# daemons are unaffected.
+ type sysfs_brightness_clone, fs_type, sysfs_type;
+diff --git a/sepolicy/public/vendor_prop_types.te b/sepolicy/public/vendor_prop_types.te
+index 906f805..2892223 100644
+--- a/sepolicy/public/vendor_prop_types.te
++++ b/sepolicy/public/vendor_prop_types.te
+@@ -9,3 +9,11 @@
+ # The label itself comes from device/qcom/sepolicy/generic/private/
+ # property_contexts and is referenced from both the system_ext and the vendor
+ # QCOM policy, which is what the common declaration covers.
++
++# Panel feature level written by the Xiaomi display feature HAL; see
++# sepolicy/vendor/property_contexts and hal_displayfeature_xiaomi_default.te.
++vendor_public_prop(vendor_dfps_prop)
++
++# Thermal data path written by mi_thermald; see sepolicy/vendor/property_contexts
++# and mi_thermald.te.
++vendor_public_prop(vendor_thermal_data_prop)
+diff --git a/sepolicy/vendor/displayfeature.te b/sepolicy/vendor/displayfeature.te
+index 47bd497..9dc0107 100644
+--- a/sepolicy/vendor/displayfeature.te
++++ b/sepolicy/vendor/displayfeature.te
+@@ -13,13 +13,13 @@
+ # The daemon had no file_contexts label, so init never transitioned into a
+ # domain for it and the service was never registered.
+ #
+-# It is closed source and touches an undocumented sysfs/ioctl surface, so keep
+-# it permissive like mi_thermald until its exact access set is known.
++# It is closed source, so the rules below are the access set observed in the
++# boot audits: the daemon drives the mi_display nodes directly and registers
++# DisplayFeatureControl for the FOD high-brightness path.
+ type displayfeature, domain;
+ type displayfeature_exec, exec_type, vendor_file_type, file_type;
+ 
+ init_daemon_domain(displayfeature)
+-permissive displayfeature;
+ 
+ vndbinder_use(displayfeature)
+ binder_use(displayfeature)
+diff --git a/sepolicy/vendor/file.te b/sepolicy/vendor/file.te
+index 1f2ca8c..c72712d 100644
+--- a/sepolicy/vendor/file.te
++++ b/sepolicy/vendor/file.te
+@@ -49,3 +49,9 @@ type xiaomi_touch_device, dev_type;
+ #   sscrpcd: apps_std_fopen_with_env failed with 0xd for
+ #     proc/tp_proximity_switch (Permission denied)
+ type proc_tp_proximity_data, fs_type, proc_type;
++
++# /sys/nfc/chip_name is the Tsingteng THN31 NFC controller identifier. The
++# NFC init rc waits for it and chowns it to nfc, while sscrpcd reads it during
++# sensor SSC initialization. Stock leaves it as generic sysfs, which neither
++# domain may access.
++type sysfs_nfc_chip_name, sysfs_type, fs_type;
+diff --git a/sepolicy/vendor/file_contexts b/sepolicy/vendor/file_contexts
+index 1eaed4b..6906446 100644
+--- a/sepolicy/vendor/file_contexts
++++ b/sepolicy/vendor/file_contexts
+@@ -54,6 +54,16 @@
+ # domain is allowed to open.
+ /dev/xiaomi-touch  u:object_r:xiaomi_touch_device:s0
+ 
++# Tsingteng THN31 NFC controller. QTI labels nq-nci and st21nfc, but the
++# tms_nfc node used here otherwise stays generic "device" and vendor_init's
++# wait/chmod/chown is denied.
++/dev/tms_nfc  u:object_r:nfc_device:s0
++
++# Xiaomi's camera perfopt helper is exec'd by the camera provider rc with
++# vendor_qti_init_shell. QTI's file_contexts covers the stock init scripts but
++# not this one, so it fell back to vendor_file and init's execv returned EACCES.
++/(vendor|system/vendor)/bin/init\.qti\.cam\.perfopt\.sh u:object_r:vendor_qti_init_shell_exec:s0
++
+ 
+ # Control node written by the display daemon. sysfs is covered by the genfscon
+ # in displayfeature.te.
+diff --git a/sepolicy/vendor/genfs_contexts b/sepolicy/vendor/genfs_contexts
+index 5acac45..15f36d6 100644
+--- a/sepolicy/vendor/genfs_contexts
++++ b/sepolicy/vendor/genfs_contexts
+@@ -48,8 +48,8 @@ genfscon sysfs /devices/platform/soc/4ac0000.qcom,qupv3_0_geni_se/4a80000.i2c/i2
+ #   avc: denied { write } for comm="HwBinder:1321_2" name="brightness_clone"
+ #     scontext=u:r:hal_graphics_composer_default:s0 tclass=file
+ #
+-# The display feature daemons stay unaffected because both their domains are
+-# permissive and keep their existing access.
++# The display feature daemons stay unaffected: their own rules cover the
++# mi_display nodes.
+ genfscon sysfs /devices/virtual/mi_display/disp_feature/disp-DSI-0/brightness_clone u:object_r:sysfs_brightness_clone:s0
+ #
+ # The vibrator on zephyr is the GPIO-enabled qpnp-vibrator-ldo at
+@@ -66,3 +66,6 @@ genfscon sysfs /devices/platform/soc/soc:vibrator_gpio/leds/vibrator/activate u:
+ genfscon sysfs /devices/platform/soc/soc:vibrator_gpio/leds/vibrator/duration u:object_r:sysfs_leds:s0
+ genfscon sysfs /devices/platform/soc/soc:vibrator_gpio/leds/vibrator/state u:object_r:sysfs_leds:s0
+ genfscon sysfs /devices/platform/soc/soc:vibrator_gpio/leds/vibrator/brightness u:object_r:sysfs_leds:s0
++
++# Tsingteng NFC controller identifier; see file.te and nfc.te.
++genfscon sysfs /nfc/chip_name u:object_r:sysfs_nfc_chip_name:s0
+diff --git a/sepolicy/vendor/hal_audio_default_zephyr.te b/sepolicy/vendor/hal_audio_default_zephyr.te
+index 89c05ad..ebe83ac 100644
+--- a/sepolicy/vendor/hal_audio_default_zephyr.te
++++ b/sepolicy/vendor/hal_audio_default_zephyr.te
+@@ -3,7 +3,12 @@
+ # SPDX-License-Identifier: Apache-2.0
+ #
+ 
+-# The QTI audio HAL's FSMoniter thread walks /sys/class/power_supply and needs
+-# search access to the battery supply directory. It does not read the values;
+-# grant only directory traversal, not file reads.
++# The QTI audio HAL's FSMoniter thread walks /sys/class/power_supply and reads
++# the battery capacity while it derives the audio power state. Directory
++# traversal alone was not enough:
++#
++#   avc: denied { read } for comm="FSMoniter" name="capacity"
++#     scontext=u:r:hal_audio_default:s0
++#     tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=file
+ allow hal_audio_default sysfs_batteryinfo:dir search;
++allow hal_audio_default sysfs_batteryinfo:file r_file_perms;
+diff --git a/sepolicy/vendor/hal_camera_default.te b/sepolicy/vendor/hal_camera_default.te
+index 5e64255..3e687e4 100644
+--- a/sepolicy/vendor/hal_camera_default.te
++++ b/sepolicy/vendor/hal_camera_default.te
+@@ -4,4 +4,9 @@
+ 
+ allow hal_camera_default mnt_vendor_file:dir search;
+ allow hal_camera_default sysfs:file rw_file_perms;
++
++# The camera provider samples the battery supply while configuring camera
++# power. The battery attributes are read-only for this domain.
++allow hal_camera_default sysfs_batteryinfo:dir r_dir_perms;
++allow hal_camera_default sysfs_batteryinfo:file r_file_perms;
+ allow hal_camera_default vendor_default_prop:property_service set;
+diff --git a/sepolicy/vendor/hal_displayfeature_xiaomi_default.te b/sepolicy/vendor/hal_displayfeature_xiaomi_default.te
+index a4114bc..6f8af4c 100644
+--- a/sepolicy/vendor/hal_displayfeature_xiaomi_default.te
++++ b/sepolicy/vendor/hal_displayfeature_xiaomi_default.te
+@@ -32,6 +32,21 @@ allow hal_displayfeature_xiaomi_default sysfs:file rw_file_perms;
+ allow hal_displayfeature_xiaomi_default vendor_displayfeature_device:chr_file rw_file_perms;
+ allow hal_displayfeature_xiaomi_default graphics_device:chr_file rw_file_perms;
+ 
++# QTI's display composer registers display.qservice with vndservicemanager. The
++# display feature HAL probes it during startup; without find the probe is denied
++# every 100 ms while the panel is already running:
++#
++#   avc: denied { find } for pid=1342 uid=1000 name=display.qservice
++#     scontext=u:r:hal_displayfeature_xiaomi_default:s0
++#     tcontext=u:object_r:vendor_qdisplay_service:s0
++#     tclass=service_manager
++allow hal_displayfeature_xiaomi_default vendor_qdisplay_service:service_manager find;
++
++# The HAL walks /sys/class/backlight to locate the panel backlight before it
++# applies display features. It only reads the node; no writes are needed.
++allow hal_displayfeature_xiaomi_default vendor_sysfs_graphics:dir r_dir_perms;
++allow hal_displayfeature_xiaomi_default vendor_sysfs_graphics:file r_file_perms;
++
+ # SDM (the graphics composer) also resolves IDisplayFeature for panel features
+ # and the FOD/local-HBM path. Without this it is denied find and returns null on
+ # every screen/doze transition:
+@@ -48,5 +63,16 @@ binder_call(hal_graphics_composer_default, hal_displayfeature_xiaomi_default)
+ # widen composer access to the rest of the display feature subtree.
+ allow hal_graphics_composer_default sysfs_brightness_clone:file w_file_perms;
+ 
+-# Closed-source panel HAL with an undocumented sysfs surface.
+-permissive hal_displayfeature_xiaomi_default;
++# hwservicemanager property and IDisplayConfig lookups, and the composer
++# callback the HAL performs when it changes a panel feature. All three were
++# denied in the boot audit before these rules were added.
++get_prop(hal_displayfeature_xiaomi_default, hwservicemanager_prop)
++set_prop(hal_displayfeature_xiaomi_default, vendor_dfps_prop)
++get_prop(hal_displayfeature_xiaomi_default, vendor_mpctl_prop)
++allow hal_displayfeature_xiaomi_default vendor_hal_display_config_hwservice:hwservice_manager find;
++
++# The post-processing interface is exported by QTI's display color server.
++# The display feature HAL probes it by name; this is a find-only lookup.
++allow hal_displayfeature_xiaomi_default vendor_hal_display_postproc_hwservice:hwservice_manager find;
++
++binder_call(hal_displayfeature_xiaomi_default, hal_graphics_composer_default)
+diff --git a/sepolicy/vendor/hal_perf_default_zephyr.te b/sepolicy/vendor/hal_perf_default_zephyr.te
+index 44d8f30..df24edf 100644
+--- a/sepolicy/vendor/hal_perf_default_zephyr.te
++++ b/sepolicy/vendor/hal_perf_default_zephyr.te
+@@ -8,3 +8,8 @@
+ # genfscon; the stock bengal policy never granted the write, so every boost
+ # produced an AVC denial.
+ allow vendor_hal_perf_default sysfs_thermal:file w_file_perms;
++
++# The perf HAL scans the camera provider's /proc entry to attribute camera
++# power/boost requests. Only traversal of that process directory is needed;
++# no camera data is read.
++allow vendor_hal_perf_default hal_camera_default:dir search;
+diff --git a/sepolicy/vendor/hal_touchfeature_xiaomi_default.te b/sepolicy/vendor/hal_touchfeature_xiaomi_default.te
+index cd48caf..4a4bde1 100644
+--- a/sepolicy/vendor/hal_touchfeature_xiaomi_default.te
++++ b/sepolicy/vendor/hal_touchfeature_xiaomi_default.te
+@@ -25,9 +25,9 @@
+ # half that had been wired up.
+ #
+ # Its rc also chowns /dev/xiaomi-touch (the touch driver's command node) and
+-# /sys/class/touch/tp_dev/fod_status. Keep the domain permissive: the blob
+-# pokes an undocumented ioctl/sysfs surface through the touch driver, and a
+-# partial rule set would only turn into a silent restart loop.
++# /sys/class/touch/tp_dev/fod_status. The rules below cover the vndbinder and
++# hwservicemanager property access the blob performs at startup; the touch
++# driver's ioctl/sysfs surface stays behind xiaomi_touch_device and sysfs.
+ type hal_touchfeature_xiaomi_default, domain;
+ type hal_touchfeature_xiaomi_default_exec, exec_type, vendor_file_type, file_type;
+ 
+@@ -47,4 +47,5 @@ allow hal_touchfeature_xiaomi_default xiaomi_touch_device:chr_file rw_file_perms
+ allow hal_touchfeature_xiaomi_default sysfs:file rw_file_perms;
+ allow hal_touchfeature_xiaomi_default sysfs:dir r_dir_perms;
+ 
+-permissive hal_touchfeature_xiaomi_default;
++vndbinder_use(hal_touchfeature_xiaomi_default)
++get_prop(hal_touchfeature_xiaomi_default, hwservicemanager_prop)
+diff --git a/sepolicy/vendor/hal_usb_qti_zephyr.te b/sepolicy/vendor/hal_usb_qti_zephyr.te
+index 4a49d70..3c82829 100644
+--- a/sepolicy/vendor/hal_usb_qti_zephyr.te
++++ b/sepolicy/vendor/hal_usb_qti_zephyr.te
+@@ -4,5 +4,7 @@
+ #
+ 
+ # The USB QTI HAL probes the display backlight node while enumerating USB
+-# configurations. It only needs to traverse the graphics sysfs directory.
++# configurations. It needs traversal and a read of the brightness value; it
++# does not write the node.
+ allow vendor_hal_usb_qti vendor_sysfs_graphics:dir search;
++allow vendor_hal_usb_qti vendor_sysfs_graphics:file r_file_perms;
+diff --git a/sepolicy/vendor/mi_thermald.te b/sepolicy/vendor/mi_thermald.te
+index 66bf4c6..166f3cb 100644
+--- a/sepolicy/vendor/mi_thermald.te
++++ b/sepolicy/vendor/mi_thermald.te
+@@ -21,23 +21,38 @@
+ # genuinely hot, and the camera profile was never selected, which is what made
+ # video capture fall over.
+ #
+-# The daemon pokes a wide, undocumented set of sysfs nodes, vendor sockets and
+-# /data/vendor/thermal files, so it is left permissive. Writing a partial policy
+-# from its disassembly would only put it back into the same silent restart loop.
++# The rules below are the access set the daemon was denied in the boot audits
++# while it was permissive: the thermal/CPU/charger sysfs nodes, its
++# /data/vendor/thermal files, the property service, and the two capabilities it
++# needs to own those files.
+ type mi_thermald, domain;
+ type mi_thermald_exec, exec_type, vendor_file_type, file_type;
+ 
+ init_daemon_domain(mi_thermald, mi_thermald_exec)
+-permissive mi_thermald;
++
++set_prop(mi_thermald, vendor_thermal_data_prop)
++
++allow mi_thermald self:capability { chown fowner };
++allow mi_thermald sysfs:dir r_dir_perms;
++allow mi_thermald sysfs:file r_file_perms;
++allow mi_thermald sysfs:lnk_file r_file_perms;
++allow mi_thermald sysfs_batteryinfo:dir search;
++allow mi_thermald sysfs_batteryinfo:file rw_file_perms;
++allow mi_thermald sysfs_devices_system_cpu:file w_file_perms;
++allow mi_thermald sysfs_thermal:file w_file_perms;
++allow mi_thermald vendor_data_file:dir rw_dir_perms;
++allow mi_thermald vendor_data_file:file { create getattr open read rename setattr unlink write };
++allow mi_thermald vendor_sysfs_battery_supply:dir search;
++allow mi_thermald vendor_sysfs_graphics:dir search;
++allow mi_thermald vendor_sysfs_graphics:file r_file_perms;
+ 
+ # The thermal daemon probes /sys/class/leds while collecting its inputs. That
+-# class directory is sysfs_leds, and its scan was being audited as a denied
+-# directory search (the domain is permissive, so it was not fatal):
++# class directory is sysfs_leds, and its scan was audited as a denied directory
++# search:
+ #
+ #   avc: denied { search } for comm="mi_thermald" name="leds"
+ #     scontext=u:r:mi_thermald:s0 tcontext=u:object_r:sysfs_leds:s0 tclass=dir
+-#     permissive=1
+ #
+-# Grant only traversal of the LED class here; the rest of the daemon's broad
+-# access set stays permissive and is deliberately not reconstructed.
++# Traversal of the LED class is all it needs there; the rest of its access set
++# is covered above.
+ allow mi_thermald sysfs_leds:dir search;
+diff --git a/sepolicy/vendor/nfc.te b/sepolicy/vendor/nfc.te
+new file mode 100644
+index 0000000..e093060
+--- /dev/null
++++ b/sepolicy/vendor/nfc.te
+@@ -0,0 +1,11 @@
++#
++# SPDX-FileCopyrightText: The LineageOS Project
++# SPDX-License-Identifier: Apache-2.0
++#
++
++# Tsingteng THN31 NFC. Its init rc waits for /dev/tms_nfc, chmods it 0660 and
++# chowns it to nfc:nfc. The node and /sys/nfc/chip_name now have dedicated
++# labels (file_contexts and genfs_contexts), but vendor_init still needs the
++# permission to inspect and change them.
++allow vendor_init nfc_device:chr_file { getattr setattr };
++allow vendor_init sysfs_nfc_chip_name:file { getattr setattr };
+diff --git a/sepolicy/vendor/property_contexts b/sepolicy/vendor/property_contexts
+new file mode 100644
+index 0000000..c11ac37
+--- /dev/null
++++ b/sepolicy/vendor/property_contexts
+@@ -0,0 +1,9 @@
++# Vendor properties written by Xiaomi's closed-source display and thermal
++# services. Labelling them keeps set_prop() scoped to the exact properties
++# instead of granting vendor_default_prop.
++
++persist.vendor.dfps.level        u:object_r:vendor_dfps_prop:s0
++vendor.sys.thermal.data.path     u:object_r:vendor_thermal_data_prop:s0
++
++# Per-slot radio status published by rild; see rild.te.
++odm.ril.radio.status.           u:object_r:vendor_ril_status_prop:s0
+diff --git a/sepolicy/vendor/rild.te b/sepolicy/vendor/rild.te
+new file mode 100644
+index 0000000..c727e27
+--- /dev/null
++++ b/sepolicy/vendor/rild.te
+@@ -0,0 +1,17 @@
++#
++# SPDX-FileCopyrightText: The LineageOS Project
++# SPDX-License-Identifier: Apache-2.0
++#
++
++# rild publishes the per-slot radio status through the ODM properties
++# odm.ril.radio.status.sim1/sim2. They had no property context, so they fell
++# back to vendor_default_prop, which rild may not set:
++#
++#   avc: denied { set } for property=odm.ril.radio.status.sim1
++#     scontext=u:r:rild:s0 tcontext=u:object_r:vendor_default_prop:s0
++#     tclass=property_service
++#
++# The properties are only consumed by the ODM telephony stack. A dedicated
++# type keeps the write scoped to rild instead of opening vendor_default_prop.
++type vendor_ril_status_prop, property_type;
++set_prop(rild, vendor_ril_status_prop);
+diff --git a/sepolicy/vendor/vendor_sensors.te b/sepolicy/vendor/vendor_sensors.te
+index e66a0ba..b7c5419 100644
+--- a/sepolicy/vendor/vendor_sensors.te
++++ b/sepolicy/vendor/vendor_sensors.te
+@@ -11,3 +11,8 @@
+ # nodes share proc_tp_proximity_data; see file.te for the denials that repeat
+ # while the proximity sensor is armed.
+ allow vendor_sensors proc_tp_proximity_data:file rw_file_perms;
++
++# sscrpcd reads the Tsingteng NFC controller identifier from
++# /sys/nfc/chip_name while it initializes the sensor SSC. The node now has a
++# dedicated type; see file.te and genfs_contexts.
++allow vendor_sensors sysfs_nfc_chip_name:file r_file_perms;
