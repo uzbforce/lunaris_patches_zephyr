@@ -105,8 +105,8 @@ the `lunaris_` prefix so the version string is
 The device tree's `lineage-24.0` branch carries fixes that apply to the 23.2
 tree unchanged. They are carried by
 `patches/device/xiaomi/zephyr/0002-*`, `patches/frameworks/base/0002-*`,
-`patches/vendor/xiaomi/zephyr/0001-*`, and the updated
-`patches/hardware/lineage/interfaces/0001-*` and
+`patches/vendor/xiaomi/zephyr/0001-*`, `patches/packages/modules/Wifi/0001-*`,
+and the updated `patches/hardware/lineage/interfaces/0001-*` and
 `patches/vendor/qcom/opensource/power/0001-*`.
 
 | Fix | Where | What was wrong |
@@ -120,6 +120,7 @@ tree unchanged. They are carried by
 | Early HAL start | `rootdir/etc/init/hw/init.target.rc` | `wait_for_keymaster` is not built and `keymaster-4-0` is not a service on this vendor (keymint is), so both lines only produced init errors. Replaced with `class_start early_hal`. |
 | Dalvik heap | `device.mk` | The tree inherited the 6 GB heap table on a 3.7 GiB device (256m growth limit, 32m max free). Uses the 4 GB table (192m/16m). |
 | Biometric dialog corners | `overlay/SystemUIResCommon/res/values/dimens.xml` | Match the panel's 54.86dp corner radius. |
+| Wi-Fi reconnects | `packages/modules/Wifi` `0001` | The ROM sets `WifiConfiguration.macRandomizationSetting` to `RANDOMIZATION_ALWAYS` (GrapheneOS hardening), so `updateRandomizedMacIfNeeded()` hands out a new MAC for **every** connection attempt. Managed/campus APs then see each retry as an unknown station: association rejects accumulate until `NETWORK_SELECTION_DISABLED_ASSOCIATION_REJECTION` disables auto-join, and a marginal link never gets a stable session. The default is now `RANDOMIZATION_PERSISTENT` (still a per-network random MAC; the factory MAC is never exposed), legacy `RANDOMIZATION_ALWAYS` values behave like `RANDOMIZATION_AUTO`, and saved networks are migrated on load. |
 
 ## Notes on the Lineage patch set
 
@@ -175,6 +176,30 @@ ramdisk's three touch modules and `init.qcom.recovery.rc`, the
 (`7ca3f0c9b3130813fa4d24c9017936acf25dca2c54f7eb7fa716894470aeaa51`). The
 package has not been flashed yet, so screen-off UDFPS, DT2W, recovery touch
 and the Settings face entry still need a hardware check.
+
+The Wi-Fi MAC randomization fix was built on 2026-11-27. `mka bacon` finished
+with `BUILD_EXIT=0` in 07m50s and produced
+`Lunaris-AOSP-zephyr-Community-3.13-GMS-2026112706.zip` (2,637,776,908 bytes,
+SHA-256 `aa781ea160ebfe9a1c582688e887cb93116c38934caa6483aea537c733e89d5f`).
+The compiled `WifiConfiguration` in the rebuilt `com.android.wifi` APEX now
+initialises `macRandomizationSetting` with `iconst_1` (`RANDOMIZATION_PERSISTENT`)
+instead of `100`. Runtime check after flashing: `dumpsys wifi` should report
+`macRandomizationSetting: 1` for the stored network, and the `SetMacAddress
+succeeded on wlan0` log line should print the same MAC on every reconnect
+attempt.
+
+Why: on the `Haad Community` campus mesh the device only sees BSSIDs at
+−75…−84 dBm (neighbouring APs are at −56…−59) and the AP rejects or drops the
+link at 802.11 level (`auth_no_resp_received`, `assoc_no_ack_received`,
+status 37, then a reason-34 disassociation with `locallyGenerated: false`).
+That part is signal, not policy, and none of the 24.0 fixes touch it. The
+per-attempt MAC did make it worse: every retry was a new station, five
+association rejects set `NETWORK_SELECTION_DISABLED_ASSOCIATION_REJECTION`,
+and auto-join stopped. Persistent randomization keeps a per-network random MAC
+so the AP can keep session state across reconnects. The `hardware/qcom-caf/wlan`
+multi-STA patch is unrelated and still required; the shipped `libwifi-hal.so`
+contains it (`no concurrent STA support` string, hash differs from the Xiaomi
+blob).
 
 ## Post-flash audit (2026-11-15)
 

@@ -1,0 +1,90 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [packages/modules/Wifi] use persistent MAC randomization by default
+
+diff --git a/framework/java/android/net/wifi/WifiConfiguration.java b/framework/java/android/net/wifi/WifiConfiguration.java
+index e10ac14..fc362d6 100644
+--- a/framework/java/android/net/wifi/WifiConfiguration.java
++++ b/framework/java/android/net/wifi/WifiConfiguration.java
+@@ -1919,12 +1919,18 @@ public class WifiConfiguration implements Parcelable {
+      * One of {@link #RANDOMIZATION_NONE}, {@link #RANDOMIZATION_AUTO},
+      * {@link #RANDOMIZATION_PERSISTENT} or {@link #RANDOMIZATION_NON_PERSISTENT}.
+      * {@link #RANDOMIZATION_PERSISTENT} or {@link #RANDOMIZATION_NON_PERSISTENT} or RANDOMIZATION_ALWAYS.
+-     * By default this field is set to RANDOMIZATION_ALWAYS in GrapheneOS.
++     * By default this field is set to RANDOMIZATION_PERSISTENT, as in AOSP. This build used
++     * to default to RANDOMIZATION_ALWAYS (a new MAC for every connection attempt, from the
++     * GrapheneOS hardening patch). That breaks managed and campus networks: the controller
++     * treats every reconnect as an unknown station, association rejects accumulate and the
++     * framework eventually disables auto-join. Persistent randomization keeps a per-network
++     * random MAC (the factory MAC is still never exposed) while letting the AP keep session
++     * state across reconnects.
+      * @hide
+      */
+     @SystemApi
+     @MacRandomizationSetting
+-    public int macRandomizationSetting = RANDOMIZATION_ALWAYS;
++    public int macRandomizationSetting = RANDOMIZATION_PERSISTENT;
+ 
+     /**
+      * Set the MAC randomization setting for this network.
+diff --git a/service/java/com/android/server/wifi/WifiConfigManager.java b/service/java/com/android/server/wifi/WifiConfigManager.java
+index c5a7844..64b44fb 100644
+--- a/service/java/com/android/server/wifi/WifiConfigManager.java
++++ b/service/java/com/android/server/wifi/WifiConfigManager.java
+@@ -551,10 +551,10 @@ public class WifiConfigManager {
+      * @return
+      */
+     public boolean shouldUseNonPersistentRandomization(WifiConfiguration config) {
+-        if (config.macRandomizationSetting == WifiConfiguration.RANDOMIZATION_ALWAYS) {
+-            return true;
+-        }
+-
++        // RANDOMIZATION_ALWAYS used to be the platform default in this build. Do not force
++        // per-connection randomization for it: managed APs then see every reconnect as a new
++        // station, reject the association and eventually the framework disables auto-join.
++        // Fall through so legacy values behave like RANDOMIZATION_AUTO instead.
+         if (!isMacRandomizationSupported()
+                 || config.macRandomizationSetting == WifiConfiguration.RANDOMIZATION_NONE) {
+             return false;
+@@ -3904,6 +3904,7 @@ public class WifiConfigManager {
+         loadInternalData(mNetworkListSharedStoreData.getConfigurations(),
+                 mNetworkListUserStoreData.getConfigurations(),
+                 mRandomizedMacStoreData.getMacMapping());
++        migrateLegacyMacRandomization();
+         return true;
+     }
+ 
+@@ -3938,9 +3939,34 @@ public class WifiConfigManager {
+             return handleConfigStoreFailure(true);
+         }
+         loadInternalDataFromUserStore(mNetworkListUserStoreData.getConfigurations());
++        migrateLegacyMacRandomization();
+         return true;
+     }
+ 
++    /**
++     * Rewrites networks saved with {@link WifiConfiguration#RANDOMIZATION_ALWAYS} to
++     * {@link WifiConfiguration#RANDOMIZATION_PERSISTENT}.
++     *
++     * <p>This build used to default every configuration to RANDOMIZATION_ALWAYS, which makes
++     * {@link #updateRandomizedMacIfNeeded} hand out a new MAC for every connection attempt.
++     * {@link #shouldUseNonPersistentRandomization} now treats the legacy value like
++     * RANDOMIZATION_AUTO, so behaviour is already correct at runtime; migrating the stored
++     * value keeps the settings UI and dumpsys consistent with what the device actually does.
++     */
++    private void migrateLegacyMacRandomization() {
++        boolean migrated = false;
++        for (WifiConfiguration config : mConfiguredNetworks.valuesForCurrentUser()) {
++            if (config.macRandomizationSetting == WifiConfiguration.RANDOMIZATION_ALWAYS) {
++                config.macRandomizationSetting = WifiConfiguration.RANDOMIZATION_PERSISTENT;
++                migrated = true;
++            }
++        }
++        if (migrated) {
++            Log.i(TAG, "Migrated legacy per-connection MAC randomization to persistent");
++            saveToStore();
++        }
++    }
++
+     /**
+      * Save the current snapshot of the in-memory lists to the config store.
+      *
