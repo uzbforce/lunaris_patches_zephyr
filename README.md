@@ -239,6 +239,13 @@ adds `SURFACE_FLINGER_BOOST := true` (the scheduler floor). If the depth blur is
 ever expected to hold 120 fps, the next lever is not a cheaper blur but
 avoiding the background-blur path for the launcher altogether.
 
+The follow-up package built from this tree the same day is
+`Lunaris-AOSP-zephyr-Community-3.13-GMS-2026112710.zip` (2,622,700,570 bytes,
+SHA-256 `2fcf09012809b97b0e93a0b23e8bfb332537818c182f7269f5a06e7f9555e7e3`).
+It restores the launcher's `RenderEffect` blur (the .dex no longer contains the
+opt-out property), carries `ro.surface_flinger.uclamp.min=135` in
+`product/etc/build.prop`, and keeps the region-bounds RenderEngine patch.
+
 ## Post-flash audit (2026-11-15)
 
 The first boot audit found 183 SELinux denials in the kernel buffer; the
