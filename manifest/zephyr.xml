@@ -30,9 +30,8 @@
     <project path="vendor/xiaomi/zephyr"
              name="uzbforce/android_vendor_xiaomi_zephyr"
              revision="lineage-23.2" remote="github" />
-    <project path="kernel/xiaomi/zephyr"
-             name="MiCode/Xiaomi_Kernel_OpenSource"
-             revision="zephyr-w-oss" remote="github" />
+    <!-- No kernel source: this port uses the prebuilt kernel tree in
+         device/xiaomi/zephyr-kernel (ZEPHYR_USE_PREBUILT_KERNEL := true). -->
 
     <project path="hardware/qcom-caf/common"
              name="uzbforce/android_hardware_qcom-caf_common"

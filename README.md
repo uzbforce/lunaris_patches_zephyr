@@ -31,9 +31,10 @@ lineage-patches/                 -> reference copy of the 32 LineageOS patches
 Kernel patches are under `patches/kernel/xiaomi/zephyr/`; `apply.sh` skips them
 when that checkout is absent, exactly like the Lineage patch repo does.
 
-The files under `patches/` are **one current patch per project**, generated
-against the Lunaris 3.13 revisions in the manifest — not a replay of the older
-Lineage series. `lineage-patches/` keeps the original 32 files for reference
+The files under `patches/` are generated against the Lunaris 3.13 revisions in
+the manifest — not a replay of the older Lineage series. A project can carry
+more than one patch when a later change builds on the first (the device tree
+and `frameworks/base` now have `0001` plus a 24.0 backport in `0002`). `lineage-patches/` keeps the original 32 files for reference
 only; do not apply it. Its SELinux patch still adds the old permissive-domain
 allowlist, which this port deliberately replaced with enforcing rules.
 
@@ -49,7 +50,8 @@ repo sync -c -j8 --force-sync
 ```
 
 `bootstrap.sh` installs the local manifest and the OTA JSON. `repo sync` then
-fetches the device tree, vendor blobs, kernel and SM6225 platform repos.
+fetches the device tree, vendor blobs and SM6225 platform repos; the kernel is
+not synced, the build uses the prebuilt tree in `device/xiaomi/zephyr-kernel`.
 `apply.sh` applies every patch, skips what is already present, and leaves the
 changes unstaged for review.
 
@@ -83,6 +85,10 @@ the `lunaris_` prefix so the version string is
   `vendor/OTA/builds/zephyr.json` for `createjson.sh`.
 - **Envsetup** — `vendor/lineage/build/envsetup.sh` understands `lunaris_`
   lunch targets and `breakfast` prefers the Lunaris product.
+- **Kernel headers** — `vendor/lineage/build/soong` only runs `headers_install`
+  when the kernel source tree exists, and `TARGET_BOARD_KERNEL_HEADERS` is
+  exported through `lineageVarsPlugin`, so the uapi headers are copied out of
+  `device/xiaomi/zephyr-kernel/kernel-headers` instead of a kernel checkout.
 - **SELinux** — the four domains that were previously permissive
   (`displayfeature`, `hal_displayfeature_xiaomi_default`,
   `hal_touchfeature_xiaomi_default`, `mi_thermald`) are now enforcing. The
@@ -93,6 +99,27 @@ the `lunaris_` prefix so the version string is
 - **Kernel / platform** — the SM6225 platform repos and the kernel patches are
   the ones validated on the LineageOS tree. They are pinned by revision in
   `manifest/zephyr.xml`.
+
+## LineageOS 24.0 fixes backported
+
+The device tree's `lineage-24.0` branch carries fixes that apply to the 23.2
+tree unchanged. They are carried by
+`patches/device/xiaomi/zephyr/0002-*`, `patches/frameworks/base/0002-*`,
+`patches/vendor/xiaomi/zephyr/0001-*`, and the updated
+`patches/hardware/lineage/interfaces/0001-*` and
+`patches/vendor/qcom/opensource/power/0001-*`.
+
+| Fix | Where | What was wrong |
+|---|---|---|
+| Screen-off UDFPS | `sensors/udfps`, `device.mk`, `overlay/FrameworksResCommon`, vendor `hals.conf`, `hardware/lineage/interfaces` 0001, `frameworks/base` 0002 | The vendor SSC AOD sensor is a special-trigger sensor, which `requestTriggerSensor()` rejects. A device sub-HAL (`sensors.xiaomi.zephyr.udfps`) exposes a normal one-shot wakeup sensor, arms touch FOD mode 10 and watches `fod_press_status`; `hals.conf` loads it. The fingerprint wrapper now attaches the stock `libmifpext.so` FOD engine, waits for the panel's `disp_param` node, and drops the touch controller's spurious early release that made Goodix abort with `GF_ERROR_TOO_FAST`. `UdfpsController` ignores vendor acquired lifecycle events and the synthetic AOD touch-up, and raises the AOD fallback to 2.5 s. |
+| Double-tap to wake | `BoardConfig.mk`, `power/power-mode.cpp`, `configs/idc/fts_ts.idc`, `overlay/FrameworksResCommon` | `TARGET_POWERHAL_MODE_EXT` is not read by `vendor/qcom/opensource/power`; the extension is only linked through `soong_config_set(qtipower,mode_ext_lib,...)`. The panel is a Focaltech FT3683G with no `in_wakeup_gesture_mode` node, so `TARGET_TAP_TO_WAKE` cannot work. The extension arms touch mode 14 through `/dev/xiaomi-touch`, sends `EV_SYN/SYN_CONFIG`, and the power HAL now runs in the `input` group. |
+| Recovery touchscreen | `device.mk`, `recovery/root/system/etc/init/init.qcom.recovery.rc` | Recovery does not mount `vendor_dlkm`, so `ft3683g_spi` and its dependencies are copied from the prebuilt kernel tree into the recovery ramdisk and insmod'ed after their dependencies. |
+| Denial cleanups | `sepolicy/vendor/*` | Labels and rules for `/data/vendor/wlan_logs` (`cnss_diag` was denied every second), vendor fingerprint properties, fingerprint `sys_nice`, sensors UDFPS ioctls, the camera/perf/audio/USB battery reads, the battery-anti-aging kmsg and supply traversal, and the QTI init shell's charger setattrs and camera VM knobs. The Lunaris tree already carried the NFC, display-feature, thermal and camera fixes from the earlier audit. |
+| Face Unlock | `frameworks/base` 0002 | `SenseProvider.isHardwareDetected()` returned false until the on-demand `co.aospa.sense` service bound, so Settings hid the face entry on first open even though `FaceUnlock.apk`, `ro.face.sense_service=true` and the feature XML were installed. It now returns true when the service is enabled. |
+| `system_dlkm` AVB | `rootdir/etc/fstab.qcom`, `fstab.emmc` | `system_dlkm` is chained from `vbmeta_system`, not the top-level `vbmeta`; the fstab now says `avb=vbmeta_system`. |
+| Early HAL start | `rootdir/etc/init/hw/init.target.rc` | `wait_for_keymaster` is not built and `keymaster-4-0` is not a service on this vendor (keymint is), so both lines only produced init errors. Replaced with `class_start early_hal`. |
+| Dalvik heap | `device.mk` | The tree inherited the 6 GB heap table on a 3.7 GiB device (256m growth limit, 32m max free). Uses the 4 GB table (192m/16m). |
+| Biometric dialog corners | `overlay/SystemUIResCommon/res/values/dimens.xml` | Match the panel's 54.86dp corner radius. |
 
 ## Notes on the Lineage patch set
 
@@ -135,6 +162,20 @@ so the post-flash audit was necessarily shell-only. Both
 successfully; the user policy has only the platform `su` and `backuptool`
 permissive domains.
 
+The 24.0 backport was built again on 2026-11-26. `mka bacon` finished with
+`BUILD_EXIT=0` in 17m03s and produced
+`Lunaris-AOSP-zephyr-Community-3.13-GMS-2026112620.zip` (2,637,778,528 bytes,
+SHA-256 `a7d6845e617288c5cf436fc4e6d5b29897b5b1f1662ec7327d824b13bb1c24bd`).
+Image checks confirmed `FaceUnlock.apk` plus its overlay and
+`ro.face.sense_service=true`, the UDFPS sub-HAL and its `hals.conf` entry, the
+DT2W power HAL (`group input`, FTS mode 14, `/dev/xiaomi-touch`), the recovery
+ramdisk's three touch modules and `init.qcom.recovery.rc`, the
+`avb=vbmeta_system` first-stage fstab, and the new allows in
+`vendor_sepolicy.cil`; the boot kernel still hashes to the prebuilt kernel
+(`7ca3f0c9b3130813fa4d24c9017936acf25dca2c54f7eb7fa716894470aeaa51`). The
+package has not been flashed yet, so screen-off UDFPS, DT2W, recovery touch
+and the Settings face entry still need a hardware check.
+
 ## Post-flash audit (2026-11-15)
 
 The first boot audit found 183 SELinux denials in the kernel buffer; the
@@ -158,7 +199,8 @@ are included here:
   `Service without Chimera impl` crash.
 
 Remaining low-impact items are device-specific rather than build blockers:
-`/data/vendor/wlan_logs` is still labelled `vendor_data_file` and needs a
-dedicated data type or a restorecon; the Xtra location daemon reads
-`/system/etc/hosts`; GMS probes `adbd_prop`; MediaProvider looks up
-`radio_service`. The shell `find` denials are from `lshal` without root.
+the Xtra location daemon reads `/system/etc/hosts`; GMS probes `adbd_prop`;
+MediaProvider looks up `radio_service`. The shell `find` denials are from
+`lshal` without root. `/data/vendor/wlan_logs` is labelled and restored by the
+24.0 backport above, so the per-second `cnss_diag` denials should stop once
+the 2026-11-26 package boots.

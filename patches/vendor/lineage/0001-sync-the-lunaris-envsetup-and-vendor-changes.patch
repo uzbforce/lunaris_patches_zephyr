@@ -33,21 +33,22 @@ index 05aca6c..7e53df4 100644
      fi
      return $?
 diff --git a/build/soong/Android.bp b/build/soong/Android.bp
-index 295a6af..910dfef 100644
+index 295a6af..3e8cce6 100644
 --- a/build/soong/Android.bp
 +++ b/build/soong/Android.bp
-@@ -29,10 +29,27 @@ lineage_generator {
+@@ -29,10 +29,28 @@ lineage_generator {
           "    popd; " +
           "    gzip -d $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/kernel-uapi-headers.tar.gz; " +
           "    tar -xf $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/kernel-uapi-headers.tar -C $(KERNEL_BUILD_OUT_PREFIX)$(genDir); " +
 -         "else " +
-+         // A device that ships a prebuilt kernel exports no kernel make command
-+         // to this namespace (KERNEL_MAKE_CMD lives in BoardConfigKernel.mk,
-+         // which such trees do not include), so this branch used to expand to
-+         // " -C  O= ARCH=  headers_install" and die with "-C: command not
-+         // found". Use the uapi header set the device ships for the prebuilt
-+         // route instead.
-+         "elif [ -n \"$(KERNEL_MAKE_CMD)\" ]; then " +
++         // A device that ships a prebuilt kernel still exports KERNEL_MAKE_CMD
++         // (BoardConfigKernel.mk always sets it), but there is no kernel source
++         // tree for it to run in: the command expanded to
++         // " -C kernel/xiaomi/zephyr ... headers_install" and died with
++         // "make: *** kernel/xiaomi/zephyr: No such file or directory". Only
++         // take this branch when the source tree really exists; the zephyr
++         // prebuilt route falls through to the uapi header set it ships.
++         "elif [ -n \"$(KERNEL_MAKE_CMD)\" ] && [ -d \"$(TARGET_KERNEL_SOURCE)\" ]; then " +
           "    $(PATH_OVERRIDE_SOONG) $(KERNEL_MAKE_CMD) $(KERNEL_MAKE_FLAGS) -C $(TARGET_KERNEL_SOURCE) O=$(KERNEL_BUILD_OUT_PREFIX)$(genDir) ARCH=$(KERNEL_ARCH) $(KERNEL_CROSS_COMPILE) headers_install; " +
 +         "elif [ -n \"$(TARGET_BOARD_KERNEL_HEADERS)\" ]; then " +
 +         "    mkdir -p $(KERNEL_BUILD_OUT_PREFIX)$(genDir)/usr/include; " +
@@ -169,3 +170,15 @@ index 2181e63..cee76e8 100644
          else
              FULL_KERNEL_BUILD := true
              KERNEL_BIN := $(TARGET_PREBUILT_INT_KERNEL)
+diff --git a/config/BoardConfigSoong.mk b/config/BoardConfigSoong.mk
+index 9b0598d..f8e57ae 100644
+--- a/config/BoardConfigSoong.mk
++++ b/config/BoardConfigSoong.mk
+@@ -13,6 +13,7 @@ EXPORT_TO_SOONG := \
+     TARGET_KERNEL_SOURCE \
+     TARGET_KERNEL_PLATFORM_TARGET \
+     TARGET_MAX_PAGE_SIZE_SUPPORTED \
++    TARGET_BOARD_KERNEL_HEADERS \
+     TARGET_PREBUILT_KERNEL_HEADERS
+ 
+ # Setup SOONG_CONFIG_* vars to export the vars listed above.
