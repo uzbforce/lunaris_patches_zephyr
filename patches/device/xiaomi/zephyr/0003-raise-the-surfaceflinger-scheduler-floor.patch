@@ -1,0 +1,33 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [device/xiaomi/zephyr] raise the SurfaceFlinger scheduler floor
+
+---
+--- a/lunaris_zephyr.mk
++++ b/lunaris_zephyr.mk
+@@ -23,15 +23,22 @@
+ WITH_ADB_INSECURE := true
+ endif
+ 
+-# The Adreno 610 cannot afford the default KawaseDualFilterV2 blur pass at
+-# 120 Hz: the launcher blurs the full 1080x2396 screen, which drags the whole
+-# composition into client (GPU) mode. Lunaris' low-end 4-tap filter
+-# (KawaseDarkmoon) keeps blur enabled at a fraction of the per-frame cost.
++# Lunaris' low-end 4-tap filter (KawaseDarkmoon) instead of the default
++# KawaseDualFilterV2. At 1080x2396 the Adreno 610 is bandwidth-bound at 120 Hz,
++# so the blur keeps the cheapest kernel. The passes themselves measure ~0.2 ms
++# per frame; what actually costs is the whole-display GPU composition that a
++# full-screen background blur forces (see README).
+ #
+ # Must be set before the common config is inherited: lunaris.mk reads it with
+ # `?=` and `ifeq` at inherit time and would otherwise stick with the default
+ # (false, i.e. KawaseDualFilterV2).
+ TARGET_LOW_END_BLUR := true
++
++# ro.surface_flinger.uclamp.min=135: raises the scheduler floor for
++# SurfaceFlinger's threads (SurfaceFlinger::setSchedAttr, read once at startup)
++# so composition - including RenderEngine's blur passes - is less likely to be
++# preempted by background work on the little cores.
++SURFACE_FLINGER_BOOST := true
+ 
+ # Inherit from the Lunaris common configuration
+ $(call inherit-product, vendor/lineage/config/common_full_phone.mk)

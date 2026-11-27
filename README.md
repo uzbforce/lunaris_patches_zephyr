@@ -76,18 +76,17 @@ the `lunaris_` prefix so the version string is
   `WITH_GMS := true` so GMS comes from `vendor/pixel`, and keeps the device's
   `device.mk` hardware configuration. `lineage_zephyr.mk` stays usable; its
   `vendor/gapps` inherit is now `inherit-product-if-exists`.
-- **Blur** — the product sets `TARGET_LOW_END_BLUR := true` before inheriting
-  `common_full_phone.mk`, so RenderEngine uses the four-tap `KawaseDarkmoon`
-  filter instead of the default `KawaseDualFilterV2`. The launcher blurs the
-  whole 1080x2396 screen, which forces all-client composition on this GPU; the
-  low-end filter keeps blur enabled at a fraction of the per-frame cost. On top
-  of that, the launcher's HWUI `RenderEffect` re-blur of the workspace and
-  hotseat is disabled with `ro.lunaris.launcher.disable_render_effect_blur` —
-  SurfaceFlinger already applies the same depth blur, and the full-resolution
-  HWUI pass was the dominant cost (see the 2026-11-27 build record).
-  RenderEngine also generates each blur radius over the union of the region
-  bounds instead of the whole layer, so the small hotseat, search-bar, dialog
-  and volume regions no longer blur the entire screen.
+- **Blur** — the product sets `TARGET_LOW_END_BLUR := true` and
+  `SURFACE_FLINGER_BOOST := true` before inheriting `common_full_phone.mk`.
+  The first selects RenderEngine's four-tap `KawaseDarkmoon` filter instead of
+  the default `KawaseDualFilterV2`, the second exports
+  `ro.surface_flinger.uclamp.min=135` so SurfaceFlinger's threads keep a
+  scheduler floor. The blur passes themselves measure ~0.2 ms per frame; what
+  actually costs is that a full-screen background blur forces whole-display GPU
+  composition (see the 2026-11-27 record below). RenderEngine also generates
+  each blur radius over the union of the region bounds instead of the whole
+  layer, so the small hotseat, search-bar, dialog and volume regions no longer
+  blur the entire screen.
 - **Maintainer** — `ro.lunaris.maintainer=uzbforce` in the product, and
   `vendor/OTA/builds/zephyr.json` for `createjson.sh`.
 - **Envsetup** — `vendor/lineage/build/envsetup.sh` understands `lunaris_`
@@ -208,29 +207,37 @@ multi-STA patch is unrelated and still required; the shipped `libwifi-hal.so`
 contains it (`no concurrent STA support` string, hash differs from the Xiaomi
 blob).
 
-The blur performance work was built on 2026-11-27. `mka bacon` finished with
-`BUILD_EXIT=0` in 24m01s and produced
-`Lunaris-AOSP-zephyr-Community-3.13-GMS-2026112707.zip` (2,622,701,318 bytes,
-SHA-256 `59c8c51a70be030a18881d7999b96374463894317cf66776daa610677e9ec3d5`).
-Verified in the artifacts: `ro.lunaris.launcher.disable_render_effect_blur=true`
-is in `product/etc/build.prop`, the property name is in
-`Launcher3QuickStep.apk`'s dex, and `surfaceflinger` was relinked against the
-new RenderEngine. The package has not been flashed yet.
+## Blur performance (2026-11-27)
 
-The measurement that drove it: five app-drawer open/close cycles on the flashed
-2026-11-26 package gave 448 launcher frames, 70% janky and a 48 ms median with
-blur on, versus 885 frames, 7% janky and a 12 ms median with
-`disable_window_blurs=1`. Setting `system_blur_radius=0` did not help (still
-48 ms): Launcher uses its own `BLUR_DEPTH` (45 px) and, because
-`all_apps_blur=true`, `BaseDepthController` applies
-`RenderEffect.createBlurEffect(45, 45)` to both the workspace and the hotseat on
-every depth frame, while `applyDepthBlur()` already sets the 45 px
-SurfaceFlinger background blur on the launcher surface. That is two
-full-resolution blurs of the home screen per animation frame. The launcher pass
-is now behind the product property; the SurfaceFlinger blur stays. Runtime
-check after flashing: `dumpsys gfxinfo com.android.launcher3` should stay near
-the no-blur median while the app drawer keeps its translucent SurfaceFlinger
-depth blur.
+The first attempt (2026-11-27 package, built in 24m01s as
+`Lunaris-AOSP-zephyr-Community-3.13-GMS-2026112707.zip`) disabled the launcher's
+HWUI `RenderEffect` re-blur with `ro.lunaris.launcher.disable_render_effect_blur`
+and was flashed. Five app-drawer open/close cycles went from 448 launcher
+frames / 70% janky / 48 ms median to 431 frames / 39% janky / 24 ms median, with
+11 ms of GPU time per frame. It also removed the blur from the home-screen
+content behind the drawer, which is user-visible, so the property is gone again
+and the launcher's default `RenderEffect` blur is restored.
+
+An `atrace` capture of the same animation explains why even 24 ms is nowhere
+near 8.3 ms. The RenderEngine blur slices (`BackgroundBlur`, `BlurRegion`) cost
+0.18 ms p50 each: the kernel is not the problem. The problem is
+`compositionengine::Output::updateCompositionState`, which sets
+`forceClientComposition = mLayerRequestingBackgroundBlur != nullptr`
+(`CompositionEngine/src/Output.cpp`). Any layer with a full-screen
+`setBackgroundBlurRadius` — the launcher's 45 px depth blur, and equally the
+notification shade's — therefore moves the entire display onto the GPU.
+
+| same animation | `composeSurfaces` p50 | `present` p50 | gfxinfo median |
+|---|---|---|---|
+| blur on | 4.76 ms | 10.11 ms | 24 ms |
+| `disable_window_blurs=1` | 2.09 ms | 6.52 ms | 12 ms |
+
+So the cost is structural: a full-screen background blur buys a whole-display
+client composite, and on this 1080x2396/120 Hz Adreno 610 that composite alone
+is about a frame. The build in this tree restores the default launcher blur and
+adds `SURFACE_FLINGER_BOOST := true` (the scheduler floor). If the depth blur is
+ever expected to hold 120 fps, the next lever is not a cheaper blur but
+avoiding the background-blur path for the launcher altogether.
 
 ## Post-flash audit (2026-11-15)
 
