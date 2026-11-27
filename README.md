@@ -80,7 +80,14 @@ the `lunaris_` prefix so the version string is
   `common_full_phone.mk`, so RenderEngine uses the four-tap `KawaseDarkmoon`
   filter instead of the default `KawaseDualFilterV2`. The launcher blurs the
   whole 1080x2396 screen, which forces all-client composition on this GPU; the
-  low-end filter keeps blur enabled at a fraction of the per-frame cost.
+  low-end filter keeps blur enabled at a fraction of the per-frame cost. On top
+  of that, the launcher's HWUI `RenderEffect` re-blur of the workspace and
+  hotseat is disabled with `ro.lunaris.launcher.disable_render_effect_blur` —
+  SurfaceFlinger already applies the same depth blur, and the full-resolution
+  HWUI pass was the dominant cost (see the 2026-11-27 build record).
+  RenderEngine also generates each blur radius over the union of the region
+  bounds instead of the whole layer, so the small hotseat, search-bar, dialog
+  and volume regions no longer blur the entire screen.
 - **Maintainer** — `ro.lunaris.maintainer=uzbforce` in the product, and
   `vendor/OTA/builds/zephyr.json` for `createjson.sh`.
 - **Envsetup** — `vendor/lineage/build/envsetup.sh` understands `lunaris_`
@@ -200,6 +207,30 @@ so the AP can keep session state across reconnects. The `hardware/qcom-caf/wlan`
 multi-STA patch is unrelated and still required; the shipped `libwifi-hal.so`
 contains it (`no concurrent STA support` string, hash differs from the Xiaomi
 blob).
+
+The blur performance work was built on 2026-11-27. `mka bacon` finished with
+`BUILD_EXIT=0` in 24m01s and produced
+`Lunaris-AOSP-zephyr-Community-3.13-GMS-2026112707.zip` (2,622,701,318 bytes,
+SHA-256 `59c8c51a70be030a18881d7999b96374463894317cf66776daa610677e9ec3d5`).
+Verified in the artifacts: `ro.lunaris.launcher.disable_render_effect_blur=true`
+is in `product/etc/build.prop`, the property name is in
+`Launcher3QuickStep.apk`'s dex, and `surfaceflinger` was relinked against the
+new RenderEngine. The package has not been flashed yet.
+
+The measurement that drove it: five app-drawer open/close cycles on the flashed
+2026-11-26 package gave 448 launcher frames, 70% janky and a 48 ms median with
+blur on, versus 885 frames, 7% janky and a 12 ms median with
+`disable_window_blurs=1`. Setting `system_blur_radius=0` did not help (still
+48 ms): Launcher uses its own `BLUR_DEPTH` (45 px) and, because
+`all_apps_blur=true`, `BaseDepthController` applies
+`RenderEffect.createBlurEffect(45, 45)` to both the workspace and the hotseat on
+every depth frame, while `applyDepthBlur()` already sets the 45 px
+SurfaceFlinger background blur on the launcher surface. That is two
+full-resolution blurs of the home screen per animation frame. The launcher pass
+is now behind the product property; the SurfaceFlinger blur stays. Runtime
+check after flashing: `dumpsys gfxinfo com.android.launcher3` should stay near
+the no-blur median while the app drawer keeps its translucent SurfaceFlinger
+depth blur.
 
 ## Post-flash audit (2026-11-15)
 

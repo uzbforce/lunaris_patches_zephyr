@@ -1,0 +1,139 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [frameworks/native] blur only the region bounds and skip region cross-fades
+
+diff --git a/libs/renderengine/skia/SkiaRenderEngine.cpp b/libs/renderengine/skia/SkiaRenderEngine.cpp
+index c1d3db3..01bbe33 100644
+--- a/libs/renderengine/skia/SkiaRenderEngine.cpp
++++ b/libs/renderengine/skia/SkiaRenderEngine.cpp
+@@ -875,11 +875,9 @@ void SkiaRenderEngine::drawLayersInternal(
+                 layer.backgroundBlurRadius < mBlurFilter->getMaxCrossFadeRadius()) {
+                 requiresCompositionLayer = true;
+             }
+-            for (auto region : layer.blurRegions) {
+-                if (region.blurRadius < mBlurFilter->getMaxCrossFadeRadius()) {
+-                    requiresCompositionLayer = true;
+-                }
+-            }
++            // Blur regions are never cross-faded with the unblurred input (see the region
++            // drawing below), so they do not require the offscreen composition layer. That
++            // saves a full-screen copy whenever a small region uses a small radius.
+             if (requiresCompositionLayer) {
+                 // Keep the surface across frames to avoid reallocating it during blur fades
+                 // when Skia's resource cache is full.
+@@ -1030,16 +1028,11 @@ void SkiaRenderEngine::drawLayersInternal(
+                 // if multiple layers have blur, then we need to take a snapshot now because
+                 // only the lowest layer will have blurImage populated earlier
+                 if (!blurInput) {
+-                    bool requiresCrossFadeWithBlurInput = false;
+-                    if (layer.backgroundBlurRadius > 0 &&
+-                        layer.backgroundBlurRadius < mBlurFilter->getMaxCrossFadeRadius()) {
+-                        requiresCrossFadeWithBlurInput = true;
+-                    }
+-                    for (auto region : layer.blurRegions) {
+-                        if (region.blurRadius < mBlurFilter->getMaxCrossFadeRadius()) {
+-                            requiresCrossFadeWithBlurInput = true;
+-                        }
+-                    }
++                    // Only the layer background blur cross-fades with the original input.
++                    // Regions are drawn without a cross-fade, so they never need a snapshot.
++                    const bool requiresCrossFadeWithBlurInput =
++                            layer.backgroundBlurRadius > 0 &&
++                            layer.backgroundBlurRadius < mBlurFilter->getMaxCrossFadeRadius();
+                     if (requiresCrossFadeWithBlurInput) {
+                         // If we require cross fading with the blur input, we need to make sure we
+                         // make a copy of the surface to the image since we will be writing to the
+@@ -1085,13 +1078,13 @@ void SkiaRenderEngine::drawLayersInternal(
+                     }
+ 
+                     const auto drawRegion =
+-                            [this, canvas, &blurRect,
+-                             &blurInput](const sk_sp<SkImage>& temporaryBlurredImage,
+-                                         const BlurRegion& region) {
++                            [this, canvas, &blurInput](const sk_sp<SkImage>& temporaryBlurredImage,
++                                                       const BlurRegion& region,
++                                                       const SkRect& regionBlurRect) {
+                                 mBlurFilter->drawBlurRegion(canvas, getBlurRRect(region),
+                                                             region.blurRadius, 1.0f, region.alpha,
+-                                                            blurRect, temporaryBlurredImage,
+-                                                            blurInput);
++                                                            regionBlurRect, temporaryBlurredImage,
++                                                            blurInput, /*crossFade=*/false);
+                             };
+ 
+                     // Reuse existing temporaryBlurredImage from background blur for any regions
+@@ -1100,21 +1093,35 @@ void SkiaRenderEngine::drawLayersInternal(
+                         regionsPerRadius.contains(layer.backgroundBlurRadius)) {
+                         for (const BlurRegion& region :
+                              regionsPerRadius.get(layer.backgroundBlurRadius)->get()) {
+-                            drawRegion(temporaryBlurredImage, region);
++                            drawRegion(temporaryBlurredImage, region, blurRect);
+                         }
+                         regionsPerRadius.erase(layer.backgroundBlurRadius);
+                     }
+ 
+-                    // Draw remaining regions for each blur radius.
++                    // Draw remaining regions for each blur radius. Generating a blur over the
++                    // whole layer for every region is very expensive when the layer is
++                    // full-screen but the regions are small (launcher hotseat, search bar, ...),
++                    // so generate each radius's blur over the union of its region bounds only.
++                    const SkRect deviceClip = SkRect::Make(canvas->getDeviceClipBounds());
+                     for (const auto& [radius, regions] : regionsPerRadius) {
++                        SkRect regionBlurRect = SkRect::MakeEmpty();
++                        for (const BlurRegion& region : regions) {
++                            regionBlurRect.join(canvas->getTotalMatrix().mapRect(
++                                    getBlurRRect(region).rect()));
++                        }
++                        regionBlurRect.outset(1.0f, 1.0f);
++                        if (!regionBlurRect.intersect(deviceClip)) {
++                            continue;
++                        }
+                         {
+                             SFTRACE_NAME("BlurRegion");
+                             temporaryBlurredImage =
+                                     mBlurFilter->generateTemporaryImage(context, display, radius,
+-                                                                        blurInput, blurRect);
++                                                                        blurInput,
++                                                                        regionBlurRect);
+                         }
+                         for (const BlurRegion& region : regions) {
+-                            drawRegion(temporaryBlurredImage, region);
++                            drawRegion(temporaryBlurredImage, region, regionBlurRect);
+                         }
+                     }
+                 }
+diff --git a/libs/renderengine/skia/filters/BlurFilter.cpp b/libs/renderengine/skia/filters/BlurFilter.cpp
+index ea244de..290adbb 100644
+--- a/libs/renderengine/skia/filters/BlurFilter.cpp
++++ b/libs/renderengine/skia/filters/BlurFilter.cpp
+@@ -88,7 +88,7 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
+                                 const uint32_t blurRadius, const float zoomScale,
+                                 const float blurAlpha,
+                                 const SkRect& blurRect, sk_sp<SkImage> blurredImage,
+-                                sk_sp<SkImage> input) {
++                                sk_sp<SkImage> input, bool crossFade) {
+     SFTRACE_CALL();
+ 
+     SkPaint paint;
+@@ -99,7 +99,7 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
+     SkSamplingOptions linearSampling(SkFilterMode::kLinear, SkMipmapMode::kNone);
+     const auto blurShader = makeBlurShader(blurredImage, blurMatrix, blurRect);
+ 
+-    if (blurRadius < mMaxCrossFadeRadius) {
++    if (crossFade && blurRadius < mMaxCrossFadeRadius) {
+         LOG_ALWAYS_FATAL_IF(!input);
+ 
+         // For sampling Skia's API expects the inverse of what logically seems appropriate. In this
+diff --git a/libs/renderengine/skia/filters/BlurFilter.h b/libs/renderengine/skia/filters/BlurFilter.h
+index 2c9cb00..4b3fab1 100644
+--- a/libs/renderengine/skia/filters/BlurFilter.h
++++ b/libs/renderengine/skia/filters/BlurFilter.h
+@@ -66,7 +66,8 @@ public:
+     void drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
+                                 const uint32_t blurRadius, const float zoomScale,
+                                 const float blurAlpha, const SkRect& blurRect,
+-                                sk_sp<SkImage> blurredImage, sk_sp<SkImage> input);
++                                sk_sp<SkImage> blurredImage, sk_sp<SkImage> input,
++                                bool crossFade = true);
+ 
+     float getMaxCrossFadeRadius() const;
+ 

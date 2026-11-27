@@ -1,0 +1,19 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [device/xiaomi/zephyr] skip the launcher RenderEffect re-blur on this GPU
+
+--- a/lunaris_zephyr.mk
++++ b/lunaris_zephyr.mk
+@@ -33,6 +33,13 @@
+ # (false, i.e. KawaseDualFilterV2).
+ TARGET_LOW_END_BLUR := true
+ 
++# The Adreno 610 cannot afford HWUI re-blurring the full workspace and hotseat through a
++# RenderEffect on every frame of the app drawer animation. SurfaceFlinger already applies the
++# same depth blur with a downsampled, cached GPU pass, so drop only the HWUI duplicate. All
++# SurfaceFlinger blurs (shade, QS, dialogs, hotseat, search bar, depth) stay enabled.
++PRODUCT_PRODUCT_PROPERTIES += \
++    ro.lunaris.launcher.disable_render_effect_blur=true
++
+ # Inherit from the Lunaris common configuration
+ $(call inherit-product, vendor/lineage/config/common_full_phone.mk)
+ 
