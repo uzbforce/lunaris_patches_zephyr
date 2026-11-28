@@ -1,0 +1,119 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [device/xiaomi/zephyr] silence the remaining boot denials
+
+diff --git a/sepolicy/vendor/hal_batteryantiaging.te b/sepolicy/vendor/hal_batteryantiaging.te
+index a73a2bf..b06fe37 100644
+--- a/sepolicy/vendor/hal_batteryantiaging.te
++++ b/sepolicy/vendor/hal_batteryantiaging.te
+@@ -44,10 +44,18 @@ allow hal_batteryantiaging_default sysfs_batteryinfo:file r_file_perms;
+ allow hal_batteryantiaging_default kmsg_device:chr_file { getattr open write };
+ 
+ # It watches power-supply uevents to notice charger plug/unplug while sleeping.
+-allow hal_batteryantiaging_default self:netlink_kobject_uevent_socket create;
+-
+-# The daemon also tries to write a state file into /vendor (read-only at
+-# runtime) and to talk to init's property socket directly. Both are probes;
+-# the property values it wants are not mapped to it.
+-dontaudit hal_batteryantiaging_default vendor_data_file:dir write;
++# setopt is required for the netlink socket options the daemon applies before
++# it subscribes; create alone leaves it failing at setsockopt.
++allow hal_batteryantiaging_default self:netlink_kobject_uevent_socket { create setopt };
++
++# The daemon keeps its strategy and state files in
++# /data/vendor/batteryantiaging, which it creates on first start. Without these
++# it logs "create path /data/vendor/batteryantiaging failed, Permission denied"
++# and exits before registering the service. The earlier dontaudit only hid the
++# denial; it did not make the daemon work.
++allow hal_batteryantiaging_default vendor_data_file:dir { getattr search write add_name create };
++allow hal_batteryantiaging_default vendor_data_file:file { create getattr open read write rename unlink };
++
++# It also talks to init's property socket directly for a value that is not
++# mapped to it; keep that probe out of the audit log.
+ dontaudit hal_batteryantiaging_default property_socket:sock_file write;
+diff --git a/sepolicy/vendor/hal_perf_default_zephyr.te b/sepolicy/vendor/hal_perf_default_zephyr.te
+index 0f71d2e..8889020 100644
+--- a/sepolicy/vendor/hal_perf_default_zephyr.te
++++ b/sepolicy/vendor/hal_perf_default_zephyr.te
+@@ -15,6 +15,7 @@ allow vendor_hal_perf_default sysfs_thermal:file w_file_perms;
+ allow vendor_hal_perf_default hal_camera_default:dir search;
+ 
+ # The perf HAL samples battery capacity while it derives the sustained
+-# performance level, and lists /vendor/config for its profiles.
++# performance level, lists /vendor/config for its profiles, and watches
++# /data/vendor/thermal/config for runtime thermal changes (inotify watch).
+ allow vendor_hal_perf_default sysfs_batteryinfo:dir search;
+-allow vendor_hal_perf_default vendor_data_file:dir read;
++allow vendor_hal_perf_default vendor_data_file:dir { read watch };
+diff --git a/sepolicy/vendor/misc_noise.te b/sepolicy/vendor/misc_noise.te
+index dbb04a8..251c81f 100644
+--- a/sepolicy/vendor/misc_noise.te
++++ b/sepolicy/vendor/misc_noise.te
+@@ -31,14 +31,21 @@ dontaudit init system_lib_file:dir mounton;
+ dontaudit init tmpfs:blk_file read;
+ 
+ # Vendor apps read the platform ro.* property area for build information.
+-allow { vendor_qms_app vendor_qtidataservices_app vendor_rmt_storage } default_prop:file r_file_perms;
++allow { vendor_qms_app vendor_qtidataservices_app vendor_rmt_storage vendor_timeservice_app } default_prop:file r_file_perms;
+ 
+ # A platform app (the media provider) reads the vendor audio property area.
+ allow platform_app vendor_audio_prop:file r_file_perms;
+ 
+ # The Lineage health HAL scans the QCOM battery supplies that zephyr's charger
+-# drivers do not create; only traversal is needed.
++# drivers do not create, and it writes /sys/class/qcom-battery/input_suspend for
++# the charging-control feature (BoardConfig's charging_control_charging_path).
+ allow hal_lineage_health_default vendor_sysfs_battery_supply:dir search;
++allow hal_lineage_health_default vendor_sysfs_battery_supply:file { getattr open read write };
++
++# modprobe probes /dev/block while resolving aliases and caches module metadata
++# in its session keyring. Neither changes module loading.
++dontaudit vendor_modprobe block_device:dir search;
++dontaudit vendor_modprobe self:key write;
+ 
+ # gpuservice looks up the QTI power-management HAL to read GPU rail data.
+ allow gpuservice vendor_hal_qspmhal_hwservice:hwservice_manager find;
+diff --git a/sepolicy/vendor/rild.te b/sepolicy/vendor/rild.te
+index 98fc2b8..bcdc063 100644
+--- a/sepolicy/vendor/rild.te
++++ b/sepolicy/vendor/rild.te
+@@ -31,3 +31,10 @@ dontaudit rild vendor_default_prop:property_service set;
+ type vendor_qcri_nv_opt_service, service_manager_type;
+ add_service(rild, vendor_qcri_nv_opt_service)
+ allow radio vendor_qcri_nv_opt_service:service_manager find;
++
++# QCRIL's AT-command forwarder is an optional AIDL service registered by
++# /vendor/bin/ATFWD-daemon under vendor_atfwd. Without a service type the name
++# falls back to default_android_service and radio's lookup is denied.
++type vendor_qti_atfwd_service, service_manager_type;
++add_service(vendor_atfwd, vendor_qti_atfwd_service)
++allow radio vendor_qti_atfwd_service:service_manager find;
+diff --git a/sepolicy/vendor/service_contexts b/sepolicy/vendor/service_contexts
+index ba80e9b..6b6a4e3 100644
+--- a/sepolicy/vendor/service_contexts
++++ b/sepolicy/vendor/service_contexts
+@@ -6,3 +6,6 @@ vendor.xiaomi.hardware.batteryantiaging.IBatteryAntiAging/default u:object_r:hal
+ # QCRIL NV-option services; see rild.te.
+ vendor.qti.hardware.radio.qcriNvOpt.IqcriNvOpt/qcrinvopt0 u:object_r:vendor_qcri_nv_opt_service:s0
+ vendor.qti.hardware.radio.qcriNvOpt.IqcriNvOpt/qcrinvopt1 u:object_r:vendor_qcri_nv_opt_service:s0
++
++# QCRIL AT-command forwarder; see rild.te.
++vendor.qti.hardware.radio.atfwd.IAtFwd/AtFwdAidl u:object_r:vendor_qti_atfwd_service:s0
+diff --git a/sepolicy/vendor/vendor_init_zephyr.te b/sepolicy/vendor/vendor_init_zephyr.te
+index 399d5cc..f474b84 100644
+--- a/sepolicy/vendor/vendor_init_zephyr.te
++++ b/sepolicy/vendor/vendor_init_zephyr.te
+@@ -27,8 +27,12 @@ allow vendor_init vendor_fingerprint_data_file:file { getattr relabelto };
+ # persist.vendor.ssr.restart_level stayed unset and the default level applied.
+ set_prop(vendor_init, vendor_ssr_prop)
+ 
+-# ro.fastbootd.available and the other platform ro.* properties are frozen
+-# before the vendor scripts run; those writes can never succeed.
++# The vendor boot scripts read ro.miui.customized.region and ro.factory_mode to
++# pick the regional and factory defaults, and probe other platform ro.* values.
++get_prop(vendor_init, default_prop)
++
++# Those platform ro.* properties are frozen before the vendor scripts run, so
++# any remaining writes can never succeed.
+ dontaudit vendor_init default_prop:property_service set;
+ 
+ # ueventd owns the device nodes; vendor_init only probes for them.

@@ -1,0 +1,188 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [frameworks/base] fix the first face unlock after boot
+
+diff --git a/services/core/java/com/android/server/biometrics/sensors/face/sense/SenseProvider.java b/services/core/java/com/android/server/biometrics/sensors/face/sense/SenseProvider.java
+index 9cd920ded..c21427bdd 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/face/sense/SenseProvider.java
++++ b/services/core/java/com/android/server/biometrics/sensors/face/sense/SenseProvider.java
+@@ -110,6 +110,11 @@ public class SenseProvider implements ServiceProvider {
+     public static final int DEVICE_ID = 1008;
+     private static final int ENROLL_TIMEOUT_SEC = 75;
+     private static final int GENERATE_CHALLENGE_REUSE_INTERVAL_MILLIS = 60 * 1000;
++    // The Sense service is bound on demand, so the first request after boot can arrive while
++    // the binding is still in flight. Wait up to 2 s for the connection instead of reporting
++    // a failure that makes the first enroll or unlock fail.
++    private static final int SERVICE_BIND_RETRY_INTERVAL_MS = 50;
++    private static final int MAX_SERVICE_BIND_RETRIES = 40;
+     private static final int GENERATE_CHALLENGE_COUNTER_TTL_MILLIS =
+             FaceGenerateChallengeClient.CHALLENGE_TIMEOUT_SEC * 1000;
+     @VisibleForTesting
+@@ -482,46 +487,64 @@ public class SenseProvider implements ServiceProvider {
+     @Override
+     public void scheduleGenerateChallenge(int sensorId, int userId, @NonNull IBinder token,
+             @NonNull IFaceServiceReceiver receiver, @NonNull String opPackageName) {
+-        mHandler.post(() -> {
+-            if (getDaemon() == null) {
+-                bindService(mCurrentUserId);
+-                try {
+-                    receiver.onChallengeGenerated(sensorId, userId, 0L);
+-                    return;
+-                } catch (RemoteException e) {
+-                    e.printStackTrace();
+-                    return;
+-                }
+-            }
+-            incrementChallengeCount();
++        mHandler.post(() -> scheduleGenerateChallengeInternal(sensorId, userId, token, receiver,
++                opPackageName, 0 /* attempt */));
++    }
+ 
+-            if (isGeneratedChallengeCacheValid()) {
+-                Slog.d(TAG, "Current challenge is cached and will be reused");
+-                mGeneratedChallengeCache.reuseResult(receiver);
++    private void scheduleGenerateChallengeInternal(int sensorId, int userId,
++            @NonNull IBinder token, @NonNull IFaceServiceReceiver receiver,
++            @NonNull String opPackageName, int attempt) {
++        if (getDaemon() == null) {
++            if (attempt == 0 && !bindService(mCurrentUserId)) {
++                reportChallengeFailure(sensorId, userId, receiver);
+                 return;
+             }
++            if (attempt < MAX_SERVICE_BIND_RETRIES) {
++                mHandler.postDelayed(() -> scheduleGenerateChallengeInternal(sensorId, userId,
++                        token, receiver, opPackageName, attempt + 1),
++                        SERVICE_BIND_RETRY_INTERVAL_MS);
++                return;
++            }
++            reportChallengeFailure(sensorId, userId, receiver);
++            return;
++        }
++        incrementChallengeCount();
+ 
+-            scheduleUpdateActiveUserWithoutHandler(userId);
++        if (isGeneratedChallengeCacheValid()) {
++            Slog.d(TAG, "Current challenge is cached and will be reused");
++            mGeneratedChallengeCache.reuseResult(receiver);
++            return;
++        }
+ 
+-            final FaceGenerateChallengeClient client = new FaceGenerateChallengeClient(mContext,
+-                    mLazyDaemon, token, new ClientMonitorCallbackConverter(receiver), userId,
+-                    opPackageName, mSensorId,
+-                    createLogger(BiometricsProtoEnums.ACTION_UNKNOWN,
+-                            BiometricsProtoEnums.CLIENT_UNKNOWN),
+-                    mBiometricContext, sSystemClock.millis());
+-            mGeneratedChallengeCache = client;
+-            mScheduler.scheduleClientMonitor(client, new ClientMonitorCallback() {
+-                @Override
+-                public void onClientStarted(@NonNull BaseClientMonitor clientMonitor) {
+-                    if (client != clientMonitor) {
+-                        Slog.e(TAG, "scheduleGenerateChallenge onClientStarted, mismatched client."
+-                                + " Expecting: " + client + ", received: " + clientMonitor);
+-                    }
++        scheduleUpdateActiveUserWithoutHandler(userId);
++
++        final FaceGenerateChallengeClient client = new FaceGenerateChallengeClient(mContext,
++                mLazyDaemon, token, new ClientMonitorCallbackConverter(receiver), userId,
++                opPackageName, mSensorId,
++                createLogger(BiometricsProtoEnums.ACTION_UNKNOWN,
++                        BiometricsProtoEnums.CLIENT_UNKNOWN),
++                mBiometricContext, sSystemClock.millis());
++        mGeneratedChallengeCache = client;
++        mScheduler.scheduleClientMonitor(client, new ClientMonitorCallback() {
++            @Override
++            public void onClientStarted(@NonNull BaseClientMonitor clientMonitor) {
++                if (client != clientMonitor) {
++                    Slog.e(TAG, "scheduleGenerateChallenge onClientStarted, mismatched client."
++                            + " Expecting: " + client + ", received: " + clientMonitor);
+                 }
+-            });
++            }
+         });
+     }
+ 
++    private void reportChallengeFailure(int sensorId, int userId,
++            @NonNull IFaceServiceReceiver receiver) {
++        try {
++            receiver.onChallengeGenerated(sensorId, userId, 0L);
++        } catch (RemoteException e) {
++            e.printStackTrace();
++        }
++    }
++
+     @Override
+     public void scheduleRevokeChallenge(int sensorId, int userId, @NonNull IBinder token,
+             @NonNull String opPackageName, long challenge) {
+@@ -639,30 +662,50 @@ public class SenseProvider implements ServiceProvider {
+             int cookie, @NonNull ClientMonitorCallbackConverter receiver,
+             @NonNull FaceAuthenticateOptions options, long requestId, boolean restricted,
+             int statsClient, boolean allowBackgroundAuthentication) {
+-        mHandler.post(() -> {
+-            final int userId = options.getUserId();
+-            if (getDaemon() == null) {
+-                bindService(mCurrentUserId);
+-                try {
+-                    receiver.onError(1008, 0, 1, 0);
+-                    return;
+-                } catch (RemoteException e) {
+-                    e.printStackTrace();
+-                    return;
+-                }
++        mHandler.post(() -> scheduleAuthenticateInternal(token, operationId, cookie, receiver,
++                options, requestId, restricted, statsClient, allowBackgroundAuthentication,
++                0 /* attempt */));
++    }
++
++    private void scheduleAuthenticateInternal(@NonNull IBinder token, long operationId, int cookie,
++            @NonNull ClientMonitorCallbackConverter receiver,
++            @NonNull FaceAuthenticateOptions options, long requestId, boolean restricted,
++            int statsClient, boolean allowBackgroundAuthentication, int attempt) {
++        final int userId = options.getUserId();
++        if (getDaemon() == null) {
++            if (attempt == 0 && !bindService(mCurrentUserId)) {
++                reportAuthenticateFailure(receiver);
++                return;
+             }
+-            scheduleUpdateActiveUserWithoutHandler(userId);
++            if (attempt < MAX_SERVICE_BIND_RETRIES) {
++                mHandler.postDelayed(() -> scheduleAuthenticateInternal(token, operationId, cookie,
++                        receiver, options, requestId, restricted, statsClient,
++                        allowBackgroundAuthentication, attempt + 1),
++                        SERVICE_BIND_RETRY_INTERVAL_MS);
++                return;
++            }
++            reportAuthenticateFailure(receiver);
++            return;
++        }
++        scheduleUpdateActiveUserWithoutHandler(userId);
++
++        final boolean isStrongBiometric = Utils.isStrongBiometric(mSensorId);
++        final FaceAuthenticationClient client = new FaceAuthenticationClient(mContext,
++                mLazyDaemon, token, requestId, receiver, operationId, restricted,
++                options, cookie, false /* requireConfirmation */,
++                createLogger(BiometricsProtoEnums.ACTION_AUTHENTICATE, statsClient),
++                mBiometricContext, isStrongBiometric, mLockoutTracker,
++                mUsageStats, allowBackgroundAuthentication,
++                Utils.getCurrentStrength(mSensorId));
++        mScheduler.scheduleClientMonitor(client);
++    }
+ 
+-            final boolean isStrongBiometric = Utils.isStrongBiometric(mSensorId);
+-            final FaceAuthenticationClient client = new FaceAuthenticationClient(mContext,
+-                    mLazyDaemon, token, requestId, receiver, operationId, restricted,
+-                    options, cookie, false /* requireConfirmation */,
+-                    createLogger(BiometricsProtoEnums.ACTION_AUTHENTICATE, statsClient),
+-                    mBiometricContext, isStrongBiometric, mLockoutTracker,
+-                    mUsageStats, allowBackgroundAuthentication,
+-                    Utils.getCurrentStrength(mSensorId));
+-            mScheduler.scheduleClientMonitor(client);
+-        });
++    private void reportAuthenticateFailure(@NonNull ClientMonitorCallbackConverter receiver) {
++        try {
++            receiver.onError(1008, 0, 1, 0);
++        } catch (RemoteException e) {
++            e.printStackTrace();
++        }
+     }
+ 
+     @Override

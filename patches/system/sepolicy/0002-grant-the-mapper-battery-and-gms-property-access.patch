@@ -1,0 +1,43 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [system/sepolicy] grant the mapper, battery-sysfs and GMS property accesses
+
+diff --git a/private/gmscore_app.te b/private/gmscore_app.te
+index 6da9b72..df4de9a 100644
+--- a/private/gmscore_app.te
++++ b/private/gmscore_app.te
+@@ -194,3 +194,7 @@ neverallow gmscore_app *:{
+ 
+ # b/432072113: Allow GMSCore to read wallet properties
+ get_prop(gmscore_app, wallet_prop)
++
++# GMS also probes the legacy adbd property area; the platform only silences
++# system_adbd_prop.
++dontaudit gmscore_app adbd_prop:file r_file_perms;
+diff --git a/private/gpuservice.te b/private/gpuservice.te
+index 5638543..87cf85c 100644
+--- a/private/gpuservice.te
++++ b/private/gpuservice.te
+@@ -70,3 +70,8 @@ allow gpuservice permission_service:service_manager find;
+ 
+ # Only uncomment below line when in development
+ # userdebug_or_eng(`permissive gpuservice;')
++
++# gpuservice resolves the mapper HAL to query allocator capabilities. It is a
++# hal_graphics_allocator_client, but the platform rule is scoped to that
++# attribute, which gpuservice does not carry.
++allow gpuservice hal_graphics_mapper_hwservice:hwservice_manager find;
+diff --git a/private/system_suspend.te b/private/system_suspend.te
+index 44c818e..70be78c 100644
+--- a/private/system_suspend.te
++++ b/private/system_suspend.te
+@@ -60,3 +60,10 @@ neverallow {
+     -system_server # configures system_suspend via ISuspendControlService
+     -traceur_app # tracing
+ } system_suspend_control_service:service_manager find;
++
++# The charger power supplies on zephyr are labelled sysfs_batteryinfo as a
++# whole (see device/xiaomi/zephyr/sepolicy/vendor/genfs_contexts), so the
++# wakeupN directories the kernel creates under them inherit that label instead
++# of sysfs_wakeup. SystemSuspend reads the same counters (name, active_count,
++# *_time_ms) from those directories for its suspend statistics.
++allow system_suspend sysfs_batteryinfo:file r_file_perms;

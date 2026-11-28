@@ -1,0 +1,108 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [frameworks/base] fix the biometric prompt and the wallpaper picker crash
+
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewBinder.kt b/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewBinder.kt
+index 6140d2264..5a23b5c25 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewBinder.kt
+@@ -765,11 +765,10 @@ class Spaghetti(
+     fun asView() = view
+ }
+ 
+-private fun BiometricModalities.asDefaultHelpMessage(context: Context): String =
+-    when {
+-        hasFingerprint -> context.getString(R.string.fingerprint_dialog_touch_sensor)
+-        else -> ""
+-    }
++// The prompt already shows a hint above the UDFPS area, so repeating
++// "Touch the fingerprint sensor" below the buttons only pushed the text under the
++// gesture pill. Keep the default help message empty; real errors still show.
++private fun BiometricModalities.asDefaultHelpMessage(context: Context): String = ""
+ 
+ private fun Boolean.asVisibleOrGone(): Int = if (this) View.VISIBLE else View.GONE
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewSizeBinder.kt b/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewSizeBinder.kt
+index 4d291e85d..1d7dd23ee 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewSizeBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/ui/binder/BiometricViewSizeBinder.kt
+@@ -98,6 +98,10 @@ object BiometricViewSizeBinder {
+         val scrollView = view.requireViewById<View>(R.id.scrollView)
+         val iconHolderView = view.requireViewById<View>(R.id.biometric_icon)
+         val panelView = view.requireViewById<View>(R.id.panel)
++        // getDimension() already returns pixels. Multiplying by the density again made
++        // the sheet corners ~2.6x rounder than the display's own corners (144px * 2.625),
++        // hence the over-rounded prompt. Keep the resource value as-is so the prompt
++        // corners match the device corner radius exactly.
+         val cornerRadius = view.resources.getDimension(R.dimen.biometric_dialog_corner_size)
+         val pxToDp =
+             TypedValue.applyDimension(
+@@ -105,7 +109,7 @@ object BiometricViewSizeBinder {
+                 1f,
+                 view.resources.displayMetrics,
+             )
+-        val cornerRadiusPx = (pxToDp * cornerRadius).toInt()
++        val cornerRadiusPx = cornerRadius.toInt()
+ 
+         var currentSize: PromptSize? = null
+         var currentPosition: PromptPosition = PromptPosition.Bottom
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardSettingsViewBinder.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardSettingsViewBinder.kt
+index f30b21426..c79857519 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardSettingsViewBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardSettingsViewBinder.kt
+@@ -130,8 +130,10 @@ object KeyguardSettingsViewBinder {
+ 
+     /** Opens the lock styles picker over the lock screen without requesting an unlock. */
+     private fun navigateToLockScreenSettings(activityStarter: ActivityStarter, view: View) {
++        val intent =
++            WallpaperPickerIntentUtils.getIntent(view.context, LAUNCH_SOURCE_KEYGUARD) ?: return
+         activityStarter.startActivity(
+-            WallpaperPickerIntentUtils.getIntent(view.context, LAUNCH_SOURCE_KEYGUARD),
++            intent,
+             /* dismissShade= */ true,
+             // The switcher grows out of the lock screen by itself; animating from the hidden
+             // popup looked off.
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/util/WallpaperPickerIntentUtils.kt b/packages/SystemUI/src/com/android/systemui/keyguard/util/WallpaperPickerIntentUtils.kt
+index b7ae77df8..8ad340a81 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/util/WallpaperPickerIntentUtils.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/util/WallpaperPickerIntentUtils.kt
+@@ -24,7 +24,7 @@ import com.android.internal.util.lunaris.Utils
+ /** Provides function(s) to get intent for launching the Wallpaper Picker app. */
+ object WallpaperPickerIntentUtils {
+ 
+-    fun getIntent(context: Context, launchSource: String): Intent {
++    fun getIntent(context: Context, launchSource: String): Intent? {
+         val isGoogleWpInstalled = Utils.isPackageInstalled(context, GOOGLE_WP_PKG)
+         val wpPkg = if (isGoogleWpInstalled) GOOGLE_WP_PKG else DEFAULT_WP_PKG
+         if (launchSource == LAUNCH_SOURCE_KEYGUARD) {
+@@ -36,10 +36,27 @@ object WallpaperPickerIntentUtils {
+                 }
+             if (lockScreens.resolveActivity(context.packageManager) != null) return lockScreens
+         }
+-        return Intent(Intent.ACTION_SET_WALLPAPER).apply {
+-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+-            setPackage(wpPkg)
+-            putExtra(WALLPAPER_LAUNCH_SOURCE, launchSource)
++        val wallpaperIntent =
++            Intent(Intent.ACTION_SET_WALLPAPER).apply {
++                flags = Intent.FLAG_ACTIVITY_NEW_TASK
++                setPackage(wpPkg)
++                putExtra(WALLPAPER_LAUNCH_SOURCE, launchSource)
++            }
++        if (wallpaperIntent.resolveActivity(context.packageManager) != null) {
++            return wallpaperIntent
++        }
++        // The preferred picker can be installed without handling ACTION_SET_WALLPAPER (for
++        // example a GMS wallpaper stub). Fall back to any picker on the device instead of
++        // letting ActivityStarter throw ActivityNotFoundException and kill SystemUI.
++        val fallbackIntent =
++            Intent(Intent.ACTION_SET_WALLPAPER).apply {
++                flags = Intent.FLAG_ACTIVITY_NEW_TASK
++                putExtra(WALLPAPER_LAUNCH_SOURCE, launchSource)
++            }
++        return if (fallbackIntent.resolveActivity(context.packageManager) != null) {
++            fallbackIntent
++        } else {
++            null
+         }
+     }
+ 

@@ -1,0 +1,304 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [device/xiaomi/zephyr] clean up the boot SELinux denials
+
+diff --git a/sepolicy/vendor/file.te b/sepolicy/vendor/file.te
+index c72712d..648f885 100644
+--- a/sepolicy/vendor/file.te
++++ b/sepolicy/vendor/file.te
+@@ -55,3 +55,13 @@ type proc_tp_proximity_data, fs_type, proc_type;
+ # sensor SSC initialization. Stock leaves it as generic sysfs, which neither
+ # domain may access.
+ type sysfs_nfc_chip_name, sysfs_type, fs_type;
++
++# /sys/devices/.../i2c-0/0-0028/chip_name is the accelerometer/gyro chip
++# identifier. sscrpcd reads it during SSC initialization; it fell back to the
++# generic sysfs label, which vendor_sensors may not read.
++type sysfs_sensor_chip_name, sysfs_type, fs_type;
++
++# extcon cable names under the WCD937x codec and the RT power-delivery manager.
++# system_server's wired-accessory detection reads them; they fell back to the
++# generic sysfs label.
++type sysfs_extcon_name, sysfs_type, fs_type;
+diff --git a/sepolicy/vendor/genfs_contexts b/sepolicy/vendor/genfs_contexts
+index 15f36d6..880f61e 100644
+--- a/sepolicy/vendor/genfs_contexts
++++ b/sepolicy/vendor/genfs_contexts
+@@ -69,3 +69,14 @@ genfscon sysfs /devices/platform/soc/soc:vibrator_gpio/leds/vibrator/brightness
+ 
+ # Tsingteng NFC controller identifier; see file.te and nfc.te.
+ genfscon sysfs /nfc/chip_name u:object_r:sysfs_nfc_chip_name:s0
++
++# Sensor chip identifier; see file.te and vendor_sensors.te.
++genfscon sysfs /devices/platform/soc/4ac0000.qcom,qupv3_0_geni_se/4a80000.i2c/i2c-0/0-0028/chip_name u:object_r:sysfs_sensor_chip_name:s0
++
++# extcon cable names read by system_server; see file.te.
++genfscon sysfs /devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:bolero-codec/wcd937x-codec/extcon/extcon2/cable.0/name u:object_r:sysfs_extcon_name:s0
++genfscon sysfs /devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:bolero-codec/wcd937x-codec/extcon/extcon2/cable.1/name u:object_r:sysfs_extcon_name:s0
++genfscon sysfs /devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:bolero-codec/wcd937x-codec/extcon/extcon2/cable.2/name u:object_r:sysfs_extcon_name:s0
++genfscon sysfs /devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:bolero-codec/wcd937x-codec/extcon/extcon2/cable.3/name u:object_r:sysfs_extcon_name:s0
++genfscon sysfs /devices/platform/soc/soc:rt_pd_manager/extcon/extcon1/cable.0/name u:object_r:sysfs_extcon_name:s0
++genfscon sysfs /devices/platform/soc/soc:rt_pd_manager/extcon/extcon1/cable.1/name u:object_r:sysfs_extcon_name:s0
+diff --git a/sepolicy/vendor/hal_audio_default_zephyr.te b/sepolicy/vendor/hal_audio_default_zephyr.te
+index ebe83ac..4837fe4 100644
+--- a/sepolicy/vendor/hal_audio_default_zephyr.te
++++ b/sepolicy/vendor/hal_audio_default_zephyr.te
+@@ -12,3 +12,8 @@
+ #     tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=file
+ allow hal_audio_default sysfs_batteryinfo:dir search;
+ allow hal_audio_default sysfs_batteryinfo:file r_file_perms;
++
++# The HAL opens the property areas for the legacy audio properties and probes
++# /sys/kernel/debug for optional diagnostics.
++allow hal_audio_default { systemsound_config_prop default_prop }:file r_file_perms;
++dontaudit hal_audio_default debugfs:dir read;
+diff --git a/sepolicy/vendor/hal_batteryantiaging.te b/sepolicy/vendor/hal_batteryantiaging.te
+index 006c8d1..a73a2bf 100644
+--- a/sepolicy/vendor/hal_batteryantiaging.te
++++ b/sepolicy/vendor/hal_batteryantiaging.te
+@@ -39,4 +39,15 @@ allow hal_batteryantiaging_default sysfs_batteryinfo:file r_file_perms;
+ 
+ # It also mirrors its charge-limit decisions into the kernel log for factory
+ # diagnostics (write /dev/kmsg). Without this only the kmsg logging is lost.
+-allow hal_batteryantiaging_default kmsg_device:chr_file { getattr write };
++# open is required in addition to write: the daemon opens the node O_WRONLY, so a
++# write-only rule always failed with EACCES and the daemon exited with status 1.
++allow hal_batteryantiaging_default kmsg_device:chr_file { getattr open write };
++
++# It watches power-supply uevents to notice charger plug/unplug while sleeping.
++allow hal_batteryantiaging_default self:netlink_kobject_uevent_socket create;
++
++# The daemon also tries to write a state file into /vendor (read-only at
++# runtime) and to talk to init's property socket directly. Both are probes;
++# the property values it wants are not mapped to it.
++dontaudit hal_batteryantiaging_default vendor_data_file:dir write;
++dontaudit hal_batteryantiaging_default property_socket:sock_file write;
+diff --git a/sepolicy/vendor/hal_displayfeature_xiaomi_default.te b/sepolicy/vendor/hal_displayfeature_xiaomi_default.te
+index 3431a03..aa77bb2 100644
+--- a/sepolicy/vendor/hal_displayfeature_xiaomi_default.te
++++ b/sepolicy/vendor/hal_displayfeature_xiaomi_default.te
+@@ -42,10 +42,21 @@ allow hal_displayfeature_xiaomi_default graphics_device:chr_file rw_file_perms;
+ #     tclass=service_manager
+ allow hal_displayfeature_xiaomi_default vendor_qdisplay_service:service_manager find;
+ 
+-# The HAL walks /sys/class/backlight to locate the panel backlight before it
+-# applies display features. It only reads the node; no writes are needed.
++# The HAL walks /sys/class/backlight to locate the panel backlight, and it also
++# writes the node: every brightness step of the framework ramp is mirrored to
++# /sys/class/backlight/panel0-backlight/brightness, and the value is re-applied
++# when the panel powers on or off. The node sits in the backlight directory that
++# QCOM labels vendor_sysfs_graphics, so read-only access made every write fail
++# and the HAL re-open the node once per frame for the length of the ramp:
++#
++#   avc: denied { write } for comm="displayeffect" name="brightness" dev="sysfs"
++#     scontext=u:r:hal_displayfeature_xiaomi_default:s0
++#     tcontext=u:object_r:vendor_sysfs_graphics:s0 tclass=file
++#
++# 48 of these fall inside the single second of the boot brightness ramp
++# (15:59:41), and the same open fails on every screen on/off transition.
+ allow hal_displayfeature_xiaomi_default vendor_sysfs_graphics:dir r_dir_perms;
+-allow hal_displayfeature_xiaomi_default vendor_sysfs_graphics:file r_file_perms;
++allow hal_displayfeature_xiaomi_default vendor_sysfs_graphics:file rw_file_perms;
+ 
+ # SDM (the graphics composer) also resolves IDisplayFeature for panel features
+ # and the FOD/local-HBM path. Without this it is denied find and returns null on
+diff --git a/sepolicy/vendor/hal_perf_default_zephyr.te b/sepolicy/vendor/hal_perf_default_zephyr.te
+index df24edf..0f71d2e 100644
+--- a/sepolicy/vendor/hal_perf_default_zephyr.te
++++ b/sepolicy/vendor/hal_perf_default_zephyr.te
+@@ -13,3 +13,8 @@ allow vendor_hal_perf_default sysfs_thermal:file w_file_perms;
+ # power/boost requests. Only traversal of that process directory is needed;
+ # no camera data is read.
+ allow vendor_hal_perf_default hal_camera_default:dir search;
++
++# The perf HAL samples battery capacity while it derives the sustained
++# performance level, and lists /vendor/config for its profiles.
++allow vendor_hal_perf_default sysfs_batteryinfo:dir search;
++allow vendor_hal_perf_default vendor_data_file:dir read;
+diff --git a/sepolicy/vendor/misc_noise.te b/sepolicy/vendor/misc_noise.te
+new file mode 100644
+index 0000000..dbb04a8
+--- /dev/null
++++ b/sepolicy/vendor/misc_noise.te
+@@ -0,0 +1,48 @@
++#
++# SPDX-FileCopyrightText: The LineageOS Project
++# SPDX-License-Identifier: Apache-2.0
++#
++
++# Probes and legacy accesses that cannot be granted without opening a broad
++# type. Each one fails harmlessly and only adds an audit line at boot.
++
++# The XTRA daemon looks for a hosts override in /system/etc/hosts.
++dontaudit vendor_location_xtra_daemon system_file:file read;
++
++# The Bluetooth HAL tries to publish ro.vendor.ril.oem.btmac; ro.* properties
++# are immutable by the time it runs and rild owns that name.
++dontaudit hal_bluetooth_default vendor_radio_prop:property_service set;
++
++# WCNSS connects to init's property socket directly instead of using set_prop.
++dontaudit vendor_wcnss_service init:unix_stream_socket connectto;
++
++# GNSS writes to init's property socket directly.
++dontaudit vendor_hal_gnss_qti property_socket:sock_file write;
++
++# QTI's init shell creates coresight-stm debug directories and tunes the UFS
++# queue. Neither is needed for the device to work.
++dontaudit vendor_qti_init_shell configfs:dir create;
++dontaudit vendor_qti_init_shell sysfs:file write;
++
++# init's one-shot boot tuning writes the same UFS queue attributes and mounts
++# the product linker namespace. The writes are advisory.
++dontaudit init sysfs:file write;
++dontaudit init system_lib_file:dir mounton;
++dontaudit init tmpfs:blk_file read;
++
++# Vendor apps read the platform ro.* property area for build information.
++allow { vendor_qms_app vendor_qtidataservices_app vendor_rmt_storage } default_prop:file r_file_perms;
++
++# A platform app (the media provider) reads the vendor audio property area.
++allow platform_app vendor_audio_prop:file r_file_perms;
++
++# The Lineage health HAL scans the QCOM battery supplies that zephyr's charger
++# drivers do not create; only traversal is needed.
++allow hal_lineage_health_default vendor_sysfs_battery_supply:dir search;
++
++# gpuservice looks up the QTI power-management HAL to read GPU rail data.
++allow gpuservice vendor_hal_qspmhal_hwservice:hwservice_manager find;
++
++# system_server reads the extcon cable names for wired-accessory detection;
++# the files are labelled in file.te and genfs_contexts.
++allow system_server sysfs_extcon_name:file r_file_perms;
+diff --git a/sepolicy/vendor/property.te b/sepolicy/vendor/property.te
+index 48a58c7..4d16b77 100644
+--- a/sepolicy/vendor/property.te
++++ b/sepolicy/vendor/property.te
+@@ -34,3 +34,8 @@ type vendor_camera_vm_prop, property_type;
+ 
+ set_prop(hal_camera_default, vendor_camera_vm_prop)
+ set_prop(vendor_qti_init_shell, vendor_camera_vm_prop)
++
++# A2DP offload capability, written by init.qcom.bt.sh; AOSP maps it to
++# bluetooth_prop, which vendor_init may not set.
++type vendor_bt_offload_prop, property_type;
++set_prop(vendor_init, vendor_bt_offload_prop)
+diff --git a/sepolicy/vendor/property_contexts b/sepolicy/vendor/property_contexts
+index b5b5dd4..eab5f64 100644
+--- a/sepolicy/vendor/property_contexts
++++ b/sepolicy/vendor/property_contexts
+@@ -2,7 +2,15 @@
+ # services. Labelling them keeps set_prop() scoped to the exact properties
+ # instead of granting vendor_default_prop.
+ 
++# The display feature HAL publishes both DFPS levels: persist.vendor.dfps.level
++# and persist.vendor.power.dfps.level. Only the first one was labelled, so the
++# second set failed and the HAL logged PROP_ERROR_PERMISSION_DENIED at boot:
++#
++#   avc: denied { set } for property=persist.vendor.power.dfps.level
++#     scontext=u:r:hal_displayfeature_xiaomi_default:s0
++#     tcontext=u:object_r:vendor_default_prop:s0 tclass=property_service
+ persist.vendor.dfps.level        u:object_r:vendor_dfps_prop:s0
++persist.vendor.power.dfps.level  u:object_r:vendor_dfps_prop:s0
+ vendor.sys.thermal.data.path     u:object_r:vendor_thermal_data_prop:s0
+ 
+ # Per-slot radio status published by rild; see rild.te.
+@@ -15,3 +23,10 @@ persist.vendor.sys.fp.uid      u:object_r:vendor_fp_info_prop:s0
+ 
+ # Camera perf-optimisation tunables saved by init.qti.cam.perfopt.sh.
+ vendor.camera.vm.               u:object_r:vendor_camera_vm_prop:s0
++
++# A2DP offload capability; see property.te.
++persist.vendor.bt.a2dp_offload_cap u:object_r:vendor_bt_offload_prop:s0
++
++# mi_thermald's boot-completed flag, covered by its existing
++# vendor_thermal_data_prop set_prop().
++vendor.sys.thermal.bcl.          u:object_r:vendor_thermal_data_prop:s0
+diff --git a/sepolicy/vendor/rild.te b/sepolicy/vendor/rild.te
+index c727e27..98fc2b8 100644
+--- a/sepolicy/vendor/rild.te
++++ b/sepolicy/vendor/rild.te
+@@ -15,3 +15,19 @@
+ # type keeps the write scoped to rild instead of opening vendor_default_prop.
+ type vendor_ril_status_prop, property_type;
+ set_prop(rild, vendor_ril_status_prop);
++
++# rild reads platform ro.* properties (build fingerprint, radio capabilities)
++# from the default_prop area.
++get_prop(rild, default_prop)
++
++# The ODM boot scripts still try to publish IMEI/serial numbers as ro.*
++# properties. Those are immutable by the time rild runs and the values are
++# owned by the radio HAL, not the property service.
++dontaudit rild vendor_default_prop:property_service set;
++
++# QCRIL's NV-option service is optional but real: without a service type it
++# falls back to default_android_service and can neither be added by rild nor
++# found by the radio stack.
++type vendor_qcri_nv_opt_service, service_manager_type;
++add_service(rild, vendor_qcri_nv_opt_service)
++allow radio vendor_qcri_nv_opt_service:service_manager find;
+diff --git a/sepolicy/vendor/service_contexts b/sepolicy/vendor/service_contexts
+index c411013..ba80e9b 100644
+--- a/sepolicy/vendor/service_contexts
++++ b/sepolicy/vendor/service_contexts
+@@ -2,3 +2,7 @@
+ # Without this entry registration falls back to default_android_service, which
+ # no vendor domain is allowed to add.
+ vendor.xiaomi.hardware.batteryantiaging.IBatteryAntiAging/default u:object_r:hal_batteryantiaging_service:s0
++
++# QCRIL NV-option services; see rild.te.
++vendor.qti.hardware.radio.qcriNvOpt.IqcriNvOpt/qcrinvopt0 u:object_r:vendor_qcri_nv_opt_service:s0
++vendor.qti.hardware.radio.qcriNvOpt.IqcriNvOpt/qcrinvopt1 u:object_r:vendor_qcri_nv_opt_service:s0
+diff --git a/sepolicy/vendor/tee.te b/sepolicy/vendor/tee.te
+index 81d4bc4..629e6eb 100644
+--- a/sepolicy/vendor/tee.te
++++ b/sepolicy/vendor/tee.te
+@@ -10,3 +10,9 @@
+ # file.te).
+ allow tee vendor_fingerprint_data_file:dir rw_dir_perms;
+ allow tee vendor_fingerprint_data_file:file rw_file_perms;
++
++# qseecomd probes the block devices and the /dev/0:0:0:* nodes while it looks
++# for the GPT/XBL partitions. The probes are expected to fail; nothing in the
++# fingerprint or keymaster path depends on them.
++dontaudit tee { vendor_gpt_block_device vendor_xbl_block_device block_device }:blk_file read;
++dontaudit tee device:chr_file { read write };
+diff --git a/sepolicy/vendor/vendor_init_zephyr.te b/sepolicy/vendor/vendor_init_zephyr.te
+index cce2b7c..399d5cc 100644
+--- a/sepolicy/vendor/vendor_init_zephyr.te
++++ b/sepolicy/vendor/vendor_init_zephyr.te
+@@ -21,3 +21,23 @@ allow vendor_init vendor_wifi_vendor_log_data_file:file { getattr relabelto };
+ allow vendor_init vendor_firmware_file:file { getattr relabelfrom };
+ allow vendor_init vendor_fingerprint_data_file:dir { getattr open read search };
+ allow vendor_init vendor_fingerprint_data_file:file { getattr relabelto };
++
++# The modem SSR restart level is published by vendor init from the boot
++# scripts. vendor_ssr_prop had no set_prop() for vendor_init, so
++# persist.vendor.ssr.restart_level stayed unset and the default level applied.
++set_prop(vendor_init, vendor_ssr_prop)
++
++# ro.fastbootd.available and the other platform ro.* properties are frozen
++# before the vendor scripts run; those writes can never succeed.
++dontaudit vendor_init default_prop:property_service set;
++
++# ueventd owns the device nodes; vendor_init only probes for them.
++dontaudit vendor_init device:chr_file getattr;
++
++# init.qcom.audio.sh sets persist.audio.fluence.* from the vendor boot
++# scripts. Those names are platform-owned (audio_prop) and cannot be
++# relabelled from vendor policy, so grant vendor_init the platform type
++# instead: without it Fluence stays at the HAL defaults. The ro.qc.sdk.audio.*
++# variants are read-only by the time the script runs and stay dontaudited
++# above.
++set_prop(vendor_init, audio_prop)
+diff --git a/sepolicy/vendor/vendor_sensors.te b/sepolicy/vendor/vendor_sensors.te
+index 44b8600..889b169 100644
+--- a/sepolicy/vendor/vendor_sensors.te
++++ b/sepolicy/vendor/vendor_sensors.te
+@@ -31,3 +31,7 @@ allow hal_sensors_default sysfs:file r_file_perms;
+ # existing rule above is read-only, so the write was denied and palm rejection
+ # never turned on.
+ allow hal_sensors_default sysfs:file w_file_perms;
++
++# sscrpcd identifies the accelerometer/gyro by reading chip_name from the I2C
++# device; see file.te and genfs_contexts.
++allow vendor_sensors sysfs_sensor_chip_name:file r_file_perms;

@@ -34,8 +34,9 @@ when that checkout is absent, exactly like the Lineage patch repo does.
 The files under `patches/` are generated against the Lunaris 3.13 revisions in
 the manifest — not a replay of the older Lineage series. A project can carry
 more than one patch when a later change builds on the first (the device tree
-and `frameworks/base` now have `0001` plus a 24.0 backport in `0002`). `lineage-patches/` keeps the original 32 files for reference
-only; do not apply it. Its SELinux patch still adds the old permissive-domain
+and `frameworks/base` carry `0001` plus a 24.0 backport in `0002`, and the
+2026-11-28 audit appended `0003`–`0005`). `lineage-patches/` keeps the original
+32 files for reference only; do not apply it. Its SELinux patch still adds the old permissive-domain
 allowlist, which this port deliberately replaced with enforcing rules.
 
 ## Bootstrap a fresh Lunaris checkout
@@ -128,6 +129,21 @@ and the updated `patches/hardware/lineage/interfaces/0001-*` and
 | Biometric dialog corners | `overlay/SystemUIResCommon/res/values/dimens.xml` | Match the panel's 54.86dp corner radius. |
 | Wi-Fi reconnects | `packages/modules/Wifi` `0001` | The ROM sets `WifiConfiguration.macRandomizationSetting` to `RANDOMIZATION_ALWAYS` (GrapheneOS hardening), so `updateRandomizedMacIfNeeded()` hands out a new MAC for **every** connection attempt. Managed/campus APs then see each retry as an unknown station: association rejects accumulate until `NETWORK_SELECTION_DISABLED_ASSOCIATION_REJECTION` disables auto-join, and a marginal link never gets a stable session. The default is now `RANDOMIZATION_PERSISTENT` (still a per-network random MAC; the factory MAC is never exposed), legacy `RANDOMIZATION_ALWAYS` values behave like `RANDOMIZATION_AUTO`, and saved networks are migrated on load. |
 
+## 2026-11-28 audit fixes
+
+The post-flash audit added seven patch files that are not part of the earlier
+24.0 backport:
+
+| Patch | What it fixes |
+|---|---|
+| `device/xiaomi/zephyr/0004` | Boot SELinux denials: labels the sensor `chip_name` and the six extcon `cable.N/name` nodes, lets `vendor_init` publish the Fluence and A2DP-offload properties, gives rild its QCRIL NV-option service, and turns harmless probes into `dontaudit` rules. |
+| `system/sepolicy/0002` | System-private rules the device policy cannot reach: `system_suspend` reads the charger `wakeupN` counters, `gpuservice` resolves the graphics mapper HAL, and GMS stops probing `adbd_prop`. |
+| `frameworks/base/0003` | Biometric prompt corners no longer apply the density twice and the duplicated default help text is gone; the lock-screen wallpaper button resolves its intent and returns instead of throwing when no picker handles `SET_WALLPAPER`. |
+| `packages/apps/Launcher3/0001` | The taskbar and drag layer tolerate a missing controller list, an already-attached root view and a stale window token instead of crashing the launcher process. |
+| `frameworks/base/0004` | Waits for the on-demand Sense service while it is still binding instead of reporting a zero challenge or `ERROR_HW_UNAVAILABLE`. The first face enrollment and the first face unlock after a boot no longer fail with "timeout" or "hardware not available". |
+| `build/soong/0001` | The optional `CUSTOM_NINJA_BIN` override used by this build host. Without the variable the stock prebuilt ninja is used, so a normal checkout is unaffected. |
+| `device/xiaomi/zephyr/0005` | Follow-up to the 2026-11-28 boot audit: lets the battery anti-aging daemon create `/data/vendor/batteryantiaging` and sets its netlink options, grants the health HAL write access for charging control, labels the ATFwd service, and silences the remaining probe denials. |
+
 ## Notes on the Lineage patch set
 
 - `vendor/lineage/0004-report-november-2026-platform-security-patch` is kept in
@@ -136,7 +152,8 @@ and the updated `patches/hardware/lineage/interfaces/0001-*` and
   applied.
 - `build/soong/0001-report-the-build-bootstrap-as-ninja` is kept in
   `lineage-patches/` only. Lunaris 3.13 already carries the equivalent change,
-  so no current patch is needed.
+  so no current patch is needed. `patches/build/soong/0001` is a different
+  change: the optional `CUSTOM_NINJA_BIN` override.
 
 ## Capturing a new edit
 

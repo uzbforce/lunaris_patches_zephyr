@@ -1,0 +1,61 @@
+From: uzbforce <oktamovazizbek2010@gmail.com>
+Subject: [packages/apps/Launcher3] guard the taskbar and drag-layer listeners
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+index 5d45634..2c6a91b 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+@@ -1356,8 +1356,20 @@ public class TaskbarManagerImpl implements DisplayDecorationListener {
+             FrameLayout rootLayout = getTaskbarRootLayoutForDisplay(displayId);
+             WindowManager windowManager = getWindowManager(displayId);
+             if (rootLayout != null && windowManager != null) {
+-                windowManager.addView(rootLayout, taskbar.getWindowLayoutParams());
+-                mAddedRootLayouts.put(displayId, true);
++                if (rootLayout.isAttachedToWindow()) {
++                    // Already added through a path that did not update our bookkeeping.
++                    mAddedRootLayouts.put(displayId, true);
++                    return;
++                }
++                try {
++                    windowManager.addView(rootLayout, taskbar.getWindowLayoutParams());
++                    mAddedRootLayouts.put(displayId, true);
++                } catch (WindowManager.BadTokenException e) {
++                    // A window left over by a previous taskbar instance may still be registered.
++                    // Don't take down the launcher process for it; the next
++                    // recreateTaskbarForDisplay() will retry.
++                    Log.w(TAG, "Unable to add taskbar window for display " + displayId, e);
++                }
+             } else {
+                 String rootLayoutStatus =
+                         (rootLayout == null) ? "rootLayout is NULL!" : "rootLayout exists!";
+@@ -1380,7 +1392,13 @@ public class TaskbarManagerImpl implements DisplayDecorationListener {
+         }
+ 
+         WindowManager windowManager = getWindowManager(displayId);
+-        if (isTaskbarRootLayoutAddedForDisplay(displayId) && windowManager != null) {
++        // The bookkeeping can get out of sync with the window manager (for example when the
++        // display is recreated before the root layout was registered). Leaving a stale
++        // TYPE_NAVIGATION_BAR window behind makes the next addView() fail with BadTokenException,
++        // which used to crash the launcher process.
++        if (windowManager != null
++                && (isTaskbarRootLayoutAddedForDisplay(displayId)
++                        || rootLayout.isAttachedToWindow())) {
+             windowManager.removeViewImmediate(rootLayout);
+             mAddedRootLayouts.put(displayId, false);
+             removeTaskbarRootLayoutFromMap(displayId);
+diff --git a/src/com/android/launcher3/views/BaseDragLayer.java b/src/com/android/launcher3/views/BaseDragLayer.java
+index 18a5a0f..316604c 100644
+--- a/src/com/android/launcher3/views/BaseDragLayer.java
++++ b/src/com/android/launcher3/views/BaseDragLayer.java
+@@ -193,6 +193,11 @@ public abstract class BaseDragLayer<T extends Context & ActivityContext>
+     }
+ 
+     private TouchController findControllerToHandleTouch(MotionEvent ev) {
++        // Controllers are installed after the first layout pass, but touches can arrive
++        // before that (for example while the activity is still starting up).
++        if (mControllers == null) {
++            return null;
++        }
+         AbstractFloatingView topView = AbstractFloatingView.getTopOpenView(mContainer);
+         if (topView != null
+                 && (isEventWithinSystemGestureRegion(ev)
